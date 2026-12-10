@@ -23,6 +23,7 @@ All notable changes to this project are documented in this file.
 
 ### Bug fixes
 - Issue status and priority chip menus escape mobile metadata-row clipping using viewport-bounded body portals. Horizontal metadata scrolling and the single issue content scroller remain unchanged.
+- The live-update endpoint releases its event subscription and heartbeat when a client disconnects. Event format and reconnect behavior are unchanged.
 - Runtime preparation qualifies every plain YYYY.M.P OpenClaw release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), so Gateway updates no longer stop dispatches. Releases below .5 and prerelease/custom labels remain pending with no agent submission.
 - Conservative runtime preparation accepts catalog-optional patch thinking only with authoritative supported full describe proof. Requires an authenticated qualified-release contract and matching nonempty lifecycle revisions; .3/.4, unaudited releases and incomplete metadata remain pending. Shares the existing fail-closed activity interpreter, including terminal status-only rows.
 - Initial runtime session creation durably binds the verified identity before describe/patch/readback. Failures and restart cannot adopt a replacement; unknown creation acknowledgment retains an explicit durable hold without replay or submission.
@@ -31,6 +32,7 @@ All notable changes to this project are documented in this file.
 - Project sidebar counts predict their destination: untouched Pulse uses active-work issue defaults, while explicit Done, Archived and Clear All retain their exact status scope. Project links preserve counted search/tag filters; priority and assignee selections survive in the mounted page session. Only the selected project is excluded from facet counts.
 - Sidebar projects use encoded issue-list links and show a visible project heading. Scoped URLs cannot silently fall back to Pulse; search and clear-search retain project/tag scope. Explicit list filters survive project and Pulse navigation.
 - Service worker leaves SSE requests to the browser instead of proxying long-lived streams through its JSON API/offline policy.
+- Live updates share one SSE connection across same-origin browser tabs when SharedWorker is available, so multiple issue tabs no longer consume Chromium’s HTTP/1.1 connection slots. Browsers without SharedWorker use one connection per tab.
 - Issue lists filter statuses before pagination and load all matching pages. Creation, updates, deletion and reconnect refresh detail navigation; a deleted current issue returns to All Issues. Stale route identities, open pickers, editors, handled keys and modifier keys cannot drive detail navigation.
 - Settings now shows Probe gateway/API errors beside the agent status as an accessible alert. Retrying clears stale feedback; successful probes clear the error.
 - Gateway Probe and persistent connections now sign the validated server challenge timestamp. Backend connections request protocol 4, including token-only pairing. Malformed device challenges fail before connect.

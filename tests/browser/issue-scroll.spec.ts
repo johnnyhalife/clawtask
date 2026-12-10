@@ -2,6 +2,15 @@ import { test, expect, type Page } from '@playwright/test';
 import { scrollToBottomKey } from './scroll-to-bottom-key';
 
 import { fixture, markdown, makeComment } from './issue-fixture';
+
+test('issue and sidebar share a direct stream when SharedWorker is unavailable', async ({ page }) => {
+  const f = await fixture(page, '', 0);
+  await expect.poll(f.sourceCount).toBe(1);
+  const comment = f.append();
+  await f.emit('comment.added', comment);
+  await expect(page.getByText(comment.content, { exact: true })).toBeVisible();
+});
+
 const owner = (page: Page) => page.getByRole('region', { name: 'Issue content' });
 async function resizeIssue(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });

@@ -3,40 +3,47 @@ import { addSseWriter } from '@/lib/sse';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(request: Request) {
   const encoder = new TextEncoder();
+  const { signal } = request;
+  let cleanup: (() => void) | undefined;
 
   const stream = new ReadableStream({
     start(controller) {
-      // Send initial connection event
-      controller.enqueue(encoder.encode('data: {"type":"connected"}\n\n'));
+      if (signal.aborted) {
+        controller.close();
+        return;
+      }
 
+      controller.enqueue(encoder.encode('data: {"type":"connected"}\n\n'));
       const remove = addSseWriter((event) => {
-        const data = JSON.stringify(event);
-        controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       });
 
-      // Heartbeat every 30s to keep connection alive
       const heartbeat = setInterval(() => {
         try {
           controller.enqueue(encoder.encode(': heartbeat\n\n'));
         } catch {
-          clearInterval(heartbeat);
+          cleanup?.();
         }
       }, 30000);
 
-      // Stash cleanup on the controller so cancel() can reach it.
-      // NOTE: start()'s return value is NOT a cancel hook per the Streams spec —
-      // only cancel() fires on client disconnect. Returning cleanup here was a
-      // no-op leak: the heartbeat timer and SSE writer closure lived forever.
-      (controller as any)._cleanup = () => {
+      function onAbort() {
+        cleanup?.();
+        controller.close();
+      }
+
+      // Both request abort and stream cancellation release the same resources.
+      cleanup = () => {
+        cleanup = undefined;
+        signal.removeEventListener('abort', onAbort);
         clearInterval(heartbeat);
         remove();
       };
+      signal.addEventListener('abort', onAbort, { once: true });
     },
-    cancel(reason) {
-      const c = this as unknown as { _cleanup?: () => void };
-      c._cleanup?.();
+    cancel() {
+      cleanup?.();
     },
   });
 

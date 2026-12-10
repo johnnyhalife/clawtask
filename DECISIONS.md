@@ -117,9 +117,9 @@ All responses:
 **Decision:** Mine and Recent views fetch all tasks then filter client-side.
 **Rationale:** The data set is small (single user), and filtering is cheap. Avoids custom DB queries for simple rules (mine = human assignee or unassigned + not done; recent = updated < 24h).
 
-### SSE hook in each view component
-**Decision:** Each component that needs realtime data subscribes to SSE via `useSse()`.
-**Rationale:** React hook pattern. Each component declares its own interest in events, keeping concerns separated.
+### Shared browser SSE connection
+**Decision:** Views subscribe via `useSse()`. A document multiplexes its subscribers over a same-origin SharedWorker, which owns the `EventSource` independently of any individual tab. Without a working SharedWorker, the document uses one direct stream instead.
+**Rationale:** One connection per component or per tab can exhaust Chromium’s per-origin HTTP/1.1 connection limit and leave issue navigations waiting. On reconnect, views use their existing refresh callbacks to recover missed updates. The service worker leaves both the event stream and SharedWorker script to the browser.
 
 ### Task drawer as side panel (not modal)
 **Decision:** Task detail opens as a right side drawer with backdrop, not a full modal.

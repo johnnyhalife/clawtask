@@ -16,7 +16,7 @@ export default defineConfig({
     command: 'node node_modules/next/dist/bin/next start --hostname 127.0.0.1 -p 3347',
     url: 'http://127.0.0.1:3347',
     reuseExistingServer: false,
-    env: { HOME: home },
+    env: { HOME: home, CLAWTASK_UI_TOKEN: 'local-browser-fixture' },
     timeout: 60_000,
   },
 });

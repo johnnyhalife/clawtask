@@ -10,7 +10,11 @@ export async function fixture(page: Page, description = markdown, count = 45, lo
   let failSend = false;
   const patches: Record<string, string>[] = [];
   await page.addInitScript(() => {
+    // Synthetic events enter through the direct fallback; shared-sse.spec.ts
+    // exercises the real cross-tab transport separately.
+    Object.defineProperty(window, 'SharedWorker', { value: undefined });
     const sources: any[] = [];
+    (window as any).testSseSourceCount = () => sources.length;
     (window as any).emitTestEvent = (event: unknown) => sources.forEach(s => s.onmessage?.({ data: JSON.stringify(event) }));
     (window as any).EventSource = class {
       onmessage: any; onerror: any;
@@ -46,6 +50,7 @@ export async function fixture(page: Page, description = markdown, count = 45, lo
   await expect(page.locator('.detail-mobile-shell')).toHaveCount(page.viewportSize()!.width < 768 ? 1 : 0);
   return {
     patches,
+    async sourceCount() { return page.evaluate(() => (window as any).testSseSourceCount()); },
     async emit(type: string, data: unknown) { await page.evaluate(event => (window as any).emitTestEvent(event), { type, data }); },
     append() { const c = makeComment(comments.length); comments = [...comments, c]; return c; },
     failSend(value: boolean) { failSend = value; },

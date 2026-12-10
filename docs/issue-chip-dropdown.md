@@ -25,7 +25,7 @@ npm run build
 npx playwright test
 ~~~
 
-The shared synthetic fixture intercepts browser APIs (status POST, priority PATCH), replaces SSE and blocks service workers. No production task or credential is required. Dropdown specs use synthetic long titles, markdown, projects and tags at 320/390/613/767/768/1440 widths and short landscape heights. They hit-test option centers before actual selections and assert mocked mutation bodies, not merely bounding boxes. Existing issue-scroll specs remain required. Unit checks cover closed SSR, latest callbacks, portal placement and cleanup.
+The shared synthetic fixture intercepts browser APIs (status POST, priority PATCH) and injects events through a mock direct EventSource with SharedWorker disabled. Service workers are blocked. The touch context uses Playwright's configured `baseURL`. No production task or credential is required. Dropdown specs use synthetic long titles, markdown, projects and tags at 320/390/613/767/768/1440 widths and short landscape heights. They hit-test option centers before actual selections and assert mocked mutation bodies, not merely bounding boxes. Existing issue-scroll specs remain required. Unit checks cover closed SSR, latest callbacks, portal placement and cleanup.
 
 Chromium emulation is not physical iPhone/iOS proof. Deployment, real gateway acceptance and production task changes are outside this fix.
 

@@ -142,6 +142,7 @@ All responses follow the envelope:
 
 - **Single-user only**: One human, no interactive login. API writes use Bearer credentials. Keep the app on a trusted network; this is not a multi-user security boundary.
 - **Single OpenClaw instance**: The adapter connects to one gateway. Multi-gateway not supported.
+- **Live updates across tabs**: Tabs on the same origin share one browser SSE connection if SharedWorker is available. Otherwise each tab shares one connection between its views, and many tabs can still hit HTTP/1.1 limits. Existing views refresh missed data when their stream reconnects.
 - **No horizontal scaling**: The SSE subscriber set and adapter singleton are in-process. Running multiple Next.js instances will break realtime and dispatch.
 - **Agent must use the API**: The adapter dispatches tasks via a prompt that includes the API key and endpoint. The agent is expected to call the Clawtask API itself to post comments and update status. Agents that don't follow instructions may leave tasks stuck in `in_progress`.
 - **No true agent interruption**: Cancel resets DB state and posts a stop comment, but cannot forcibly kill a running agent turn mid-stream. The agent will see the cancellation when it next polls task state.
@@ -196,7 +197,7 @@ Local evidence and limits: docs/plans/session-lifecycle.md.
 
 Task and subtask model/thinking defaults remain independently nullable and dynamic. Runtime preparation qualifies every plain YYYY.M.P release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), and requires actual matching nonempty lifecycle revisions plus supported effective thinking on exact full describe readback. .3/.4, releases below .5, prerelease/custom labels, revisionless legacy sessions and missing proof remain pending with no agent submission; version alone is not sufficient. No Gateway upgrade or global-default change is performed. See [task runtime contract and limits](docs/task-runtime.md) and [qualified-release audit, rollout and legacy holds](docs/runtime-gateway-rollout.md).
 
-After `npm run build`, `npm run test:browser` runs both upstream Playwright scroll specs and the standalone desktop/mobile runtime harness in sequence with failure propagation. Both use synthetic API/SSE and isolated temporary HOME; they do not prove real Gateway/provider acceptance.
+After `npm run build`, `npm run test:browser` runs the Playwright scroll, chip-dropdown, and shared-SSE specs, then the standalone desktop/mobile runtime harness. The harnesses use isolated temporary home directories and do not prove real Gateway/provider acceptance.
 
 ### Issue property menus
 

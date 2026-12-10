@@ -55,6 +55,13 @@ test('all API requests bypass worker fetch, fallback, and caches', () => {
   assert.deepEqual(sw.cacheCalls, []);
 });
 
+test('the shared SSE worker script is not served by the PWA cache', () => {
+  const sw = worker();
+  assert.equal(sw.dispatch('/sse-worker.js'), undefined);
+  assert.equal(sw.dispatch('/sse-worker.js?version=2'), undefined);
+  assert.deepEqual(sw.cacheCalls, []);
+});
+
 test('static cache-first requests still intercept', async () => {
   const sw = worker();
   assert.equal(await (await sw.dispatch('/_next/static/probe.js'))?.text(), 'network');

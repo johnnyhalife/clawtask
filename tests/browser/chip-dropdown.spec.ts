@@ -19,7 +19,6 @@ for (const [width, height] of [[320, 568], [390, 844], [613, 749], [613, 320], [
       await page.getByRole('button', { name: label, exact: true }).click();
       const option = page.locator('button').filter({ hasText: new RegExp('^' + name + '$') }).last();
       await reachable(option);
-      if (name === 'Archived' && width === 390) await page.screenshot({ path: 'test-results/chip-fixed.png' });
       await option.click();
       await expect.poll(() => f.patches.at(-1)?.status).toBe(values[i]);
       label = name;
@@ -82,8 +81,8 @@ test('dismissal, scrolling, keyboard, breakpoint cleanup and properties modal', 
 });
 
 
-test('touch selection, outside dismissal and visual viewport changes', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block', baseURL: 'http://127.0.0.1:3347' });
+test('touch selection, outside dismissal and visual viewport changes', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block', baseURL });
   try {
     const page = await context.newPage();
     const f = await fixture(page, undefined, 3, true);
