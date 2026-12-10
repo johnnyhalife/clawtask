@@ -110,6 +110,13 @@ test('approval recovery endpoint is human-only and never accepts a caller-suppli
   assert.deepEqual(calls,[{taskId:'t',actorId:'h',...ids}]);
   result='reconciled';
   assert.equal((await resume(request(humanKey),task)).status,200);
+  assert.equal((await resume(request(humanKey,{...ids,successorTaskId:'TEST-001'}),task)).status,400);
+  assert.equal((await resume(request(humanKey,{...ids,successorTaskId:'missing'}),task)).status,404);
+  db.prepare("INSERT INTO tasks(id,issueId,title,status) VALUES('successor','TEST-002','Continuation','todo')").run();
+  const handoff=await resume(request(humanKey,{...ids,successorTaskId:'TEST-002'}),task);
+  assert.equal(handoff.status,200);
+  assert.equal((await handoff.json()).data.successorTaskId,'successor');
+  assert.deepEqual(calls.at(-1),{taskId:'t',actorId:'h',...ids,successorTaskId:'successor'});
 });
 
 test('human idle rotation revokes old key, authenticates replacement, hides detail/list and emits no activity/logs/events', async()=>{

@@ -9,6 +9,7 @@ export interface Dispatch {
 }
 
 export class AssignmentConflict extends Error {}
+export const RETIRED_FOR_SUCCESSOR = 'operator_archived_for_successor';
 
 /** Assignment and durable admission commit together, or neither changes. */
 export function assignmentTransaction<T>(db: Database.Database, taskId: string, explicit: boolean, mutate: () => T): T {
@@ -23,6 +24,9 @@ export function assignmentTransaction<T>(db: Database.Database, taskId: string, 
 // Called only by explicit assignment mutations, never by automatic polling.
 export function admitAssignment(db: Database.Database, task: any, previous?: any) {
   if (task.status==='blocked') return; // Status routes must always clear blocked assignment.
+  if (task.assigneeType==='agent' && db.prepare('SELECT 1 FROM task_dispatches WHERE taskId=? AND errorCode=?').get(task.id,RETIRED_FOR_SUCCESSOR)) {
+    throw new AssignmentConflict('Task session was retired for a successor');
+  }
   const held = db.prepare("SELECT * FROM task_dispatches WHERE taskId=? AND state!='completed' ORDER BY seq").all(task.id) as Dispatch[];
   if (held.some(row => ['recovery','outcome_required'].includes(row.state))) {
     throw new AssignmentConflict('Task requires run recovery before reassignment');

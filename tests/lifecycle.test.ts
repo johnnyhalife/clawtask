@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RunControl } from '../src/lib/run-control';
-import { admitFollowup } from '../src/lib/run-store';
+import { admitAssignment, admitFollowup } from '../src/lib/run-store';
 let db: Database.Database,root: string;
 beforeEach(()=>{root=fs.mkdtempSync(path.join(os.tmpdir(),'clawtask-run-'));db=new Database(path.join(root,'test.db'));db.pragma('foreign_keys=ON');db.exec(fs.readFileSync('src/db/schema.sql','utf8'));db.prepare('INSERT INTO agents(id,openclawAgentId,displayName,apiKeyHash) VALUES(?,?,?,?)').run('a','test','Test','unused');task('t');});
 afterEach(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -184,6 +184,65 @@ test('approval recovery does not reopen a task closed after queue release',async
  await f.control.pump(f.conn);
  assert.equal(db.prepare("SELECT status FROM tasks WHERE id='t'").pluck().get(),'done');
  assert.equal(sends(f).length,1);
+});
+
+async function archivedHandoff() {
+ const env=await heldApproval();
+ const {f,session}=env;
+ db.prepare("INSERT INTO tasks(id,issueId,title,status) VALUES('handoff','HANDOFF','Approved continuation','todo')").run();
+ Object.assign(session,{archived:true,archivedAt:Date.now(),archiveReason:'manual',lifecycleRevision:'archive-rev'});
+ f.conn.gatewayVersion='2026.12.5';
+ f.setHandler(undefined); // Old run is no longer observable by agent.wait.
+ return {...env,input:{...env.input,successorTaskId:'handoff'}};
+}
+
+test('archive handoff retires the old task without replay and assigns the new task once',async()=>{
+ const {f,saved,input}=await archivedHandoff();
+ const taskState=(id:string)=>db.prepare('SELECT status,assigneeId FROM tasks WHERE id=?').get(id);
+ assert.equal(await f.control.resumeApproved(f.conn,input),'reconciled');
+ assert.equal(await f.control.resumeApproved(f.conn,input),'already_reconciled');
+ assert.equal(await f.control.resumeApproved(f.conn,{...input,successorTaskId:'next'}),'conflict');
+ assert.deepEqual(taskState('t'),{status:'archived',assigneeId:null});
+ assert.deepEqual(taskState('handoff'),{status:'todo',assigneeId:'a'});
+ assert.deepEqual(row(),{...saved,state:'completed',errorCode:'operator_archived_for_successor'});
+ assert.equal(db.prepare("SELECT runId FROM task_dispatches WHERE commentId='approved-comment'").pluck().get(),null);
+ assert.equal(db.prepare("SELECT content FROM comments WHERE id='approved-comment'").pluck().get(),'approved');
+ assert.equal(db.prepare("SELECT count(*) FROM task_dispatches WHERE taskId='handoff'").pluck().get(),1);
+ assert.throws(()=>admitAssignment(db,{id:'t',status:'todo',assigneeId:'a',assigneeType:'agent'}),/retired/i);
+ assert.equal(f.calls.filter(c=>c.method==='agent.wait' && c.params.timeoutMs===2000).length,0);
+ f.setHandler((m,p)=>m==='sessions.describe' && p.key==='agent:test:clawtask:handoff' ? {session:null} : undefined);
+ const restart=new RunControl(db,async(_c,m,p)=>{
+  f.calls.push({method:m,params:p});
+  if (m==='sessions.describe') return {session:null};
+  if (m==='agent') return {runId:p.idempotencyKey,status:'accepted'};
+ },()=>true,task=>task.id,()=>{},async(_c,_r,_s, _settings,creation)=>{
+  creation.begin();creation.bind('new-session');return {sessionId:'new-session'};
+ });
+ await restart.pump(f.conn);
+ assert.deepEqual(sends(f).map(c=>c.params.sessionKey),[saved.sessionKey,'agent:test:clawtask:handoff']);
+ assert.equal(sends(f)[1].params.expectedExistingSessionId,'new-session');
+ assert.equal(patches(f).length,0);
+});
+
+test('archive handoff fails closed on weak fence proof or changed successor and rolls back audit failure',async()=>{
+ const {f,saved,input,session}=await archivedHandoff();
+ for(const changes of [{archived:false},{archivedAt:0},{archiveReason:'automatic'},
+     {lifecycleRevision:undefined},{activeRunIds:['child']},{sessionId:'wrong'}]) {
+  f.setHandler(m=>m==='sessions.describe'?{session:{...session,...changes}}:undefined);
+  assert.equal(await f.control.resumeApproved(f.conn,input),'session_unverified');
+ }
+ f.setHandler(undefined);
+ f.conn.gatewayVersion='2026.12.4';
+ assert.equal(await f.control.resumeApproved(f.conn,input),'session_unverified');
+ f.conn.gatewayVersion='2026.12.5';
+ f.setHandler(m=>{ if(m==='sessions.describe') status('handoff','blocked'); });
+ assert.equal(await f.control.resumeApproved(f.conn,input),'conflict');
+ status('handoff','todo');f.setHandler(undefined);
+ db.exec("CREATE TRIGGER refuse_archive BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'audit rejected'); END;");
+ await assert.rejects(f.control.resumeApproved(f.conn,input),/audit rejected/);
+ assert.deepEqual(row(),saved);
+ assert.equal(db.prepare("SELECT count(*) FROM task_dispatches WHERE taskId='handoff'").pluck().get(),0);
+ assert.equal(f.conn.currentRunId,saved.runId);
 });
 
 test('describe uses the portable key-only Gateway contract first',async()=>{

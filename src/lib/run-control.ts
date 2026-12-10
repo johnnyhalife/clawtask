@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
-import { Dispatch } from './run-store';
+import { admitAssignment, Dispatch, RETIRED_FOR_SUCCESSOR } from './run-store';
 import { validateTaskRuntime, type TaskRuntime } from './task-runtime';
 import type { CreationHandoff } from './runtime-control';
 import { sessionHasActiveRun } from './session-activity';
@@ -10,11 +10,14 @@ class RuntimePreparationFailed extends Error {}
 interface Transport {
   agentId: string; openclawAgentId: string;
   currentTaskId: string | null; currentRunId: string | null;
+  gatewayVersion?: string;
+  generation?: number;
 }
 type Request = (conn: any, method: string, params: any, timeout?: number) => Promise<any>;
 const OWNED = "state IN ('submitting','running','recovery')";
 const APPROVED_FOLLOWUP = 'operator_approved_followup';
 const APPROVAL_COMMENT = "c.authorType='human' AND c.type='message' AND lower(trim(c.content))='approved'";
+const ARCHIVE_FENCE_GATEWAY = '2026.12.5';
 export interface DispatchRecoveryInput {
   taskId: string;
   dispatchId: string;
@@ -28,6 +31,7 @@ export interface ApprovalRecoveryInput {
   runId: string;
   approvalCommentId: string;
   skipCommentIds: string[];
+  successorTaskId?: string;
 }
 type RecoveryRow = Dispatch & { seq: number; errorCode: string | null; createdAt: string };
 
@@ -138,20 +142,27 @@ export class RunControl {
     });
   }
 
-  /** Release an exhausted open-task owner only on a fresh exact terminal receipt. */
+  /** Release an exhausted owner on exact completion or irreversible retirement for a separate task. */
   async resumeApproved(conn: Transport, input: ApprovalRecoveryInput) {
-    const {taskId,actorId,dispatchId,runId,approvalCommentId,skipCommentIds} = input;
+    const {taskId,actorId,dispatchId,runId,approvalCommentId,skipCommentIds,successorTaskId} = input;
+    const retiredCode = successorTaskId ? RETIRED_FOR_SUCCESSOR : 'operator_retired_for_approval';
     const sameSkips = (ids: string[]) => ids.length===skipCommentIds.length && ids.every(id=>skipCommentIds.includes(id));
     return this.serialized(taskId,async()=>{
       const inspect = () => this.db.prepare('SELECT * FROM task_dispatches WHERE id=? AND taskId=? AND agentId=? AND runId=?')
         .get(dispatchId,taskId,conn.agentId,runId) as RecoveryRow | undefined;
       const row = inspect();
-      if (row?.state==='completed' && row.errorCode==='operator_retired_for_approval') {
+      if (row?.state==='completed' && row.errorCode===retiredCode) {
         const recorded = this.db.prepare("SELECT meta FROM activity WHERE taskId=? AND actorId=? AND verb='dispatch_approval_resumed' AND json_extract(meta,'$.dispatchId')=?")
           .pluck().get(taskId,actorId,dispatchId) as string | undefined;
         const audit = recorded && JSON.parse(recorded);
-        return audit && audit.approvalCommentId===approvalCommentId && sameSkips(audit.skipCommentIds) ? 'already_reconciled' : 'conflict';
+        return audit && audit.approvalCommentId===approvalCommentId && audit.successorTaskId===successorTaskId &&
+          sameSkips(audit.skipCommentIds) ? 'already_reconciled' : 'conflict';
       }
+      const stagedSuccessor = () => successorTaskId && this.db.prepare(
+        "SELECT 1 FROM tasks s JOIN tasks t ON t.id=? AND s.projectId IS t.projectId WHERE s.id=? AND s.id<>t.id"+
+        " AND s.status='todo' AND s.assigneeId IS NULL AND s.assigneeType IS NULL"+
+        " AND NOT EXISTS(SELECT 1 FROM task_dispatches WHERE taskId=s.id) AND NOT EXISTS(SELECT 1 FROM task_sessions WHERE taskId=s.id)"
+      ).get(taskId,successorTaskId);
       const queued = (owner: RecoveryRow | undefined) => {
         if (owner?.state!=='recovery' || owner.errorCode!=='recovery_required' || owner.attempts<6 ||
             !this.db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='in_progress' AND assigneeType='agent' AND assigneeId=?").get(taskId,conn.agentId) ||
@@ -169,41 +180,68 @@ export class RunControl {
         if (approval?.commentId!==approvalCommentId || approval.approved!==1 || !sameSkips(skips.map(d=>d.commentId!))) return;
         return {approval,skips};
       };
-      if (!row || !queued(row)) return 'conflict';
+      if (!row || !queued(row) || (successorTaskId && !stagedSuccessor())) return 'conflict';
       if (!this.available(conn)) return 'agent_unavailable';
+      const generation = conn.generation;
       const stored = this.session(taskId);
       const matchesBinding = (binding: any) => binding?.sessionId && binding.sessionId===stored?.sessionId &&
         binding.sessionKey===row.sessionKey && binding.agentId===row.agentId && binding.creationPending===0;
       if (!matchesBinding(stored)) return 'session_unverified';
-      let endedAt: number;
-      try {
-        const receipt = await this.request(conn,'agent.wait',{runId,timeoutMs:2000},5000);
-        const created = Date.parse(row.createdAt);
-        if (receipt?.runId!==runId || receipt.status!=='ok' || (receipt.yielded!==undefined && receipt.yielded!==false) ||
-            !Number.isSafeInteger(receipt.endedAt) || !Number.isFinite(created) || receipt.endedAt<created || receipt.endedAt>Date.now()) return 'run_unverified';
-        endedAt = receipt.endedAt;
-      } catch { return 'run_unverified'; }
+      const validTime = (value: number) => Number.isSafeInteger(value) && value>=Date.parse(row.createdAt) && value<=Date.now();
+      let endedAt: number | undefined;
+      let archiveEvidence: {archivedAt: number; lifecycleRevision: string; gatewayVersion: string} | undefined;
+      if (successorTaskId) {
+        if (conn.gatewayVersion!==ARCHIVE_FENCE_GATEWAY) return 'session_unverified';
+      } else {
+        try {
+          const receipt = await this.request(conn,'agent.wait',{runId,timeoutMs:2000},5000);
+          if (receipt?.runId!==runId || receipt.status!=='ok' || (receipt.yielded!==undefined && receipt.yielded!==false) ||
+              !validTime(receipt.endedAt)) return 'run_unverified';
+          endedAt = receipt.endedAt;
+        } catch { return 'run_unverified'; }
+      }
       try {
         const {session} = await this.request(conn,'sessions.describe',{key:row.sessionKey},10000);
-        if (session?.key!==row.sessionKey || session.sessionId!==stored.sessionId || session.archived!==false ||
+        if (session?.key!==row.sessionKey || session.sessionId!==stored.sessionId || session.archived!==!!successorTaskId ||
             sessionHasActiveRun(session) || !Array.isArray(session.activeRunIds) || session.activeRunIds.length!==0) return 'session_unverified';
+        if (successorTaskId) {
+          if (session.archiveReason!=='manual' || !validTime(session.archivedAt) || typeof session.lifecycleRevision!=='string' ||
+              !session.lifecycleRevision.trim()) return 'session_unverified';
+          archiveEvidence = {archivedAt:session.archivedAt,lifecycleRevision:session.lifecycleRevision,gatewayVersion:ARCHIVE_FENCE_GATEWAY};
+        }
       } catch { return 'session_unverified'; }
 
       const committed = this.db.transaction(()=>{
         const fresh = inspect();
         const queue = queued(fresh);
-        if (!queue || fresh?.sessionKey!==row.sessionKey || !matchesBinding(this.session(taskId)) || !this.available(conn)) return false;
-        const changed = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode='operator_retired_for_approval' WHERE id=? AND runId=? AND state='recovery' AND errorCode='recovery_required'")
-          .run(dispatchId,runId).changes;
+        if (!queue || fresh?.sessionKey!==row.sessionKey || !matchesBinding(this.session(taskId)) || !this.available(conn) || conn.generation!==generation ||
+            (successorTaskId && (!stagedSuccessor() || conn.gatewayVersion!==ARCHIVE_FENCE_GATEWAY))) return false;
+        const changed = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode=? WHERE id=? AND runId=? AND state='recovery' AND errorCode='recovery_required'")
+          .run(retiredCode,dispatchId,runId).changes;
         if (changed!==1) return false;
         const skip = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode='operator_skipped_for_approval' WHERE id=? AND state='pending'");
         for (const item of queue.skips) {
           if (skip.run(item.id).changes!==1) throw new Error('approval_skip_conflict');
         }
-        const marked = this.db.prepare("UPDATE task_dispatches SET errorCode=? WHERE id=? AND state='pending'").run(APPROVED_FOLLOWUP,queue.approval.id).changes;
-        if (marked!==1) throw new Error('approval_dispatch_conflict');
+        let successorDispatchId: unknown;
+        if (successorTaskId) {
+          // Keep the archive fence in place; the old task cannot be assigned or restored by Clawtask.
+          this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode='operator_approval_handed_off' WHERE id=? AND state='pending'").run(queue.approval.id);
+          this.db.prepare("UPDATE tasks SET status='archived',assigneeId=NULL,assigneeType=NULL,updatedAt=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(taskId);
+          this.db.prepare('UPDATE task_sessions SET cleanupPending=0 WHERE taskId=?').run(taskId);
+          this.db.prepare("UPDATE tasks SET assigneeId=?,assigneeType='agent',updatedAt=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(row.agentId,successorTaskId);
+          admitAssignment(this.db,this.db.prepare('SELECT * FROM tasks WHERE id=?').get(successorTaskId));
+          successorDispatchId = this.db.prepare("SELECT id FROM task_dispatches WHERE taskId=? AND agentId=? AND state='pending'").pluck().get(successorTaskId,row.agentId);
+          if (!successorDispatchId) throw new Error('successor_admission_conflict');
+          this.db.prepare("INSERT INTO activity(id,taskId,actorId,actorType,verb,humanRequested,meta) VALUES(?,?,?,'human','assigned',1,?)")
+            .run(uuidv4(),successorTaskId,actorId,JSON.stringify({assigneeId:row.agentId,assigneeType:'agent',sourceTaskId:taskId,approvalCommentId}));
+        } else {
+          const marked = this.db.prepare("UPDATE task_dispatches SET errorCode=? WHERE id=? AND state='pending'").run(APPROVED_FOLLOWUP,queue.approval.id).changes;
+          if (marked!==1) throw new Error('approval_dispatch_conflict');
+        }
         this.db.prepare("INSERT INTO activity(id,taskId,actorId,actorType,verb,humanRequested,meta) VALUES(?,?,?,'human','dispatch_approval_resumed',1,?)")
-          .run(uuidv4(),taskId,actorId,JSON.stringify({dispatchId,runId,endedAt,source:'gateway_agent_wait',
+          .run(uuidv4(),taskId,actorId,JSON.stringify({dispatchId,runId,endedAt,archiveEvidence,successorTaskId,successorDispatchId,
+            source:successorTaskId?'gateway_archive_fence':'gateway_agent_wait',
             agentId:row.agentId,sessionId:stored.sessionId,approvalCommentId,approvalDispatchId:queue.approval.id,
             skipCommentIds:queue.skips.map(d=>d.commentId),skipDispatchIds:queue.skips.map(d=>d.id)}));
         return true;
@@ -212,7 +250,7 @@ export class RunControl {
       if (conn.currentTaskId===taskId && conn.currentRunId===runId) {
         conn.currentTaskId=null;conn.currentRunId=null;
       }
-      this.log('operator_retired_for_approval',row);
+      this.log(retiredCode,row);
       return 'reconciled';
     });
   }

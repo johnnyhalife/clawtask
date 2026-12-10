@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Features
 - Authenticated human operators can resume an existing approved comment on an in-progress task after the Gateway verifies the exact exhausted run ended and the original session is idle. Recovery preserves comment history, audits explicitly skipped older messages, and never replays the old run.
+- If the run receipt is gone, operators can hand off the approved work to a separate staged task after verifying the original Gateway session remains manually archived. The retired task is not replayed or marked successful.
 - Authenticated human operators can reconcile an exhausted dispatch for a done task using verified run-end journal evidence and the original archived, idle session. The operation audits release of the old owner without replaying it or claiming success.
 - Tasks independently inherit agent model/thinking defaults, with optional persisted API and desktop/mobile overrides and explicit Default clearing. Runtime preparation verifies the exact session before dispatch using non-admin authority; unsupported settings retain pending work instead of submitting. See docs/task-runtime.md for Gateway requirements and active-run edit semantics.
 - Sidebar projects show issue counts matching active status, priority, assignee, search and tag filters, with live task-event refresh.
