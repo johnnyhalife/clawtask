@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDb } from '@/db/db';
 import { v4 as uuidv4 } from 'uuid';
-import { RunControl } from './run-control';
+import { RunControl, type DispatchRecoveryInput } from './run-control';
 import { prepareTaskRuntime, type CreationHandoff } from './runtime-control';
 import { verifyRuntimeContract } from './runtime-contract';
 import type { TaskRuntime } from './task-runtime';
@@ -757,6 +757,17 @@ Instructions:
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────
+
+  async reconcileDispatch(input: DispatchRecoveryInput) {
+    const dispatch = getDb().prepare('SELECT agentId FROM task_dispatches WHERE id=? AND taskId=? AND runId=?')
+      .get(input.dispatchId,input.taskId,input.evidence.runId) as { agentId: string } | undefined;
+    if (!dispatch) return 'conflict';
+    const conn = this.connections.get(dispatch.agentId);
+    if (!conn) return 'agent_unavailable';
+    const result = await this.control().reconcileExhaustedRun(conn,input);
+    if (result==='reconciled') void this.processNextTask(conn);
+    return result;
+  }
 
   async assignTaskToAgent(task: any, agentId: string) {
     let conn = this.connections.get(agentId);

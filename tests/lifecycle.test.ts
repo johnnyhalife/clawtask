@@ -33,6 +33,64 @@ function fake(){
 const sends=(f:ReturnType<typeof fake>)=>f.calls.filter(c=>c.method==='agent');
 const patches=(f:ReturnType<typeof fake>)=>f.calls.filter(c=>c.method==='sessions.patch');
 
+async function staleOwner() {
+ const f=fake();
+ await f.control.pump(f.conn);await f.control.pump(f.conn);await f.control.pump(f.conn);
+ status('t','done');
+ f.get('agent:test:clawtask:t').archived=true;
+ task('next','done');follow('next-comment','next');
+ const saved=row();
+ const proof={runId:saved.runId,endedAt:new Date().toISOString(),event:'run '+saved.runId+' ended with stopReason=stop'};
+ return {f,saved,proof};
+}
+
+test('operator recovery preserves the run, audits the reconciliation, and resumes the ordinary queue once',async()=>{
+ const {f,saved,proof}=await staleOwner();
+ const input={taskId:'t',actorId:'operator',dispatchId:saved.id,evidence:proof};
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'reconciled');
+ assert.equal(f.conn.currentRunId,null);
+ assert.equal(row().runId,saved.runId);assert.equal(row().attempts,6);
+ assert.equal(row().state,'completed');assert.equal(row().errorCode,'operator_reconciled');
+ const audit=db.prepare("SELECT * FROM activity WHERE verb='dispatch_reconciled'").all() as any[];
+ assert.equal(audit.length,1);assert.equal(audit[0].actorId,'operator');
+ assert.equal(JSON.parse(audit[0].meta).evidence.runId,saved.runId);
+ await f.control.pump(f.conn);
+ assert.deepEqual(sends(f).map(c=>c.params.message),['t','next-comment']);
+ const nextRun=f.conn.currentRunId;
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'already_reconciled');
+ assert.equal(f.conn.currentRunId,nextRun);
+ assert.equal(patches(f).length,0);
+});
+
+test('operator recovery refuses missing or mismatched proof, active and replaced sessions, and changed ownership',async()=>{
+ const {f,saved,proof}=await staleOwner();
+ const input={taskId:'t',actorId:'operator',dispatchId:saved.id,evidence:proof};
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,{...input,evidence:{...proof,event:'idle'}}),'invalid_evidence');
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,{...input,evidence:{...proof,runId:'different',event:'run different ended with stopReason=stop'}}),'conflict');
+ const session=f.get('agent:test:clawtask:t');
+ session.hasActiveRun=true;
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'session_unverified');
+ session.hasActiveRun=false;session.sessionId='replacement';
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'session_unverified');
+ session.sessionId='session-agent:test:clawtask:t';
+ f.setHandler(m=>{if(m==='sessions.describe') f.conn.currentRunId='different';});
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'conflict');
+ assert.deepEqual(row(),saved);assert.equal(f.conn.currentRunId,'different');assert.equal(sends(f).length,1);
+ assert.equal(db.prepare("SELECT count(*) n FROM activity WHERE verb='dispatch_reconciled'").pluck().get(),0);
+});
+
+test('operator recovery rejects changed durable state and rolls back if the audit cannot be saved',async()=>{
+ const {f,saved,proof}=await staleOwner();
+ const input={taskId:'t',actorId:'operator',dispatchId:saved.id,evidence:proof};
+ f.setHandler(m=>{if(m==='sessions.describe') status('t','in_progress');});
+ assert.equal(await f.control.reconcileExhaustedRun(f.conn,input),'conflict');
+ assert.deepEqual(row(),saved);
+ status('t','done');f.setHandler(undefined);
+ db.exec("CREATE TRIGGER reject_recovery BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'audit rejected'); END;");
+ await assert.rejects(f.control.reconcileExhaustedRun(f.conn,input),/audit rejected/);
+ assert.deepEqual(row(),saved);assert.equal(f.conn.currentRunId,saved.runId);assert.equal(sends(f).length,1);
+});
+
 test('describe uses the portable key-only Gateway contract first',async()=>{
  const f=fake();await f.control.pump(f.conn);
  const describe=f.calls.find(c=>c.method==='sessions.describe');

@@ -13,6 +13,13 @@ interface Transport {
 }
 type Request = (conn: any, method: string, params: any, timeout?: number) => Promise<any>;
 const OWNED = "state IN ('submitting','running','recovery')";
+export interface DispatchRecoveryInput {
+  taskId: string;
+  dispatchId: string;
+  actorId: string;
+  evidence: { runId: string; endedAt: string; event: string };
+}
+type RecoveryRow = Dispatch & { errorCode: string | null; createdAt: string };
 
 /** One local owner per agent, one serialized lifecycle operation per task. */
 export class RunControl {
@@ -66,6 +73,59 @@ export class RunControl {
   }
   private pending(taskId: string) {
     return !!this.db.prepare("SELECT 1 FROM task_dispatches WHERE taskId=? AND state IN ('pending','submitting','running','recovery') LIMIT 1").get(taskId);
+  }
+
+  /** Human-attested run-end plus a fresh read of the original archived session. */
+  async reconcileExhaustedRun(conn: Transport, input: DispatchRecoveryInput) {
+    const {taskId, dispatchId, actorId, evidence} = input;
+    const {runId, endedAt, event} = evidence;
+    const ended = Date.parse(endedAt);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(runId) || event!=='run '+runId+' ended with stopReason=stop' ||
+        !Number.isFinite(ended) || new Date(ended).toISOString()!==endedAt || ended>Date.now()) return 'invalid_evidence';
+
+    return this.serialized(taskId,async()=>{
+      const inspect = () => this.db.prepare('SELECT * FROM task_dispatches WHERE id=? AND taskId=? AND agentId=? AND runId=?')
+        .get(dispatchId,taskId,conn.agentId,runId) as RecoveryRow | undefined;
+      const permits = (row: RecoveryRow | undefined) => !!row && row.state==='recovery' && row.errorCode==='recovery_required' && row.attempts>=6 &&
+        !!this.db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='done' AND assigneeType='agent' AND assigneeId=?").get(taskId,conn.agentId) &&
+        !this.db.prepare("SELECT 1 FROM task_dispatches WHERE taskId=? AND id<>? AND state!='completed'").get(taskId,dispatchId);
+      const matchingMemory = () => (conn.currentTaskId===null && conn.currentRunId===null) ||
+        (conn.currentTaskId===taskId && conn.currentRunId===runId);
+      const row = inspect();
+      if (row?.state==='completed' && row.errorCode==='operator_reconciled') return 'already_reconciled';
+      if (!row || !permits(row) || !matchingMemory()) return 'conflict';
+      if (!Number.isFinite(Date.parse(row.createdAt)) || ended<Date.parse(row.createdAt)) return 'invalid_evidence';
+      if (!this.available(conn)) return 'agent_unavailable';
+      const stored = this.session(taskId);
+      if (!stored?.sessionId || stored.creationPending || stored.sessionKey!==row.sessionKey || stored.agentId!==row.agentId) return 'session_unverified';
+      try {
+        const result = await this.request(conn,'sessions.describe',{key:row.sessionKey},10000);
+        const observed = result?.session;
+        if (observed?.key!==row.sessionKey || observed.sessionId!==stored.sessionId || observed.archived!==true ||
+            sessionHasActiveRun(observed)) return 'session_unverified';
+      } catch { return 'session_unverified'; }
+
+      const reconciled = this.db.transaction(()=>{
+        const fresh = inspect();
+        const binding = this.session(taskId);
+        if (!permits(fresh) || fresh?.sessionKey!==row.sessionKey || !matchingMemory() || !this.available(conn) ||
+            binding?.sessionKey!==row.sessionKey || binding?.sessionId!==stored.sessionId || binding?.agentId!==row.agentId || binding?.creationPending!==0) return false;
+        const changed = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode='operator_reconciled' WHERE id=? AND taskId=? AND agentId=? AND runId=? AND state='recovery' AND errorCode='recovery_required'")
+          .run(dispatchId,taskId,conn.agentId,runId).changes;
+        if (changed!==1) return false;
+        // No broadcast before the transaction commits. The audit and release are inseparable.
+        this.db.prepare("INSERT INTO activity(id,taskId,actorId,actorType,verb,humanRequested,meta) VALUES(?,?,?,'human','dispatch_reconciled',1,?)")
+          .run(uuidv4(),taskId,actorId,JSON.stringify({dispatchId,agentId:conn.agentId,sessionId:stored.sessionId,
+            evidence:{source:'operator_attested_gateway_journal',runId,endedAt,event}}));
+        return true;
+      }).immediate();
+      if (!reconciled) return 'conflict';
+      if (conn.currentTaskId===taskId && conn.currentRunId===runId) {
+        conn.currentTaskId=null;conn.currentRunId=null;
+      }
+      this.log('operator_reconciled',row);
+      return 'reconciled';
+    });
   }
 
   /** Called by all task status routes. Does not infer completion from task status. */

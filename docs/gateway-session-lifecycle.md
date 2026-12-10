@@ -66,6 +66,14 @@ Archive uses the observed original sessionId as expectedSessionId. Restore must 
 
 Inspect dispatch.state/errorCode and sessionCleanup before intervention. Verify the saved run ID and original session identity with the gateway. An exhausted or uncertain run is intentionally held; no API for automatic resubmission is provided. Do not clear an owner or reset its counters merely because the task says done or describe says idle. The gateway may no longer retain a terminal observation. An operator recovery decision must first establish what was accepted and whether that work ended. This favors paused work over repeated business actions.
 
+### Reconcile an exhausted owner after a verified journal event
+
+Use `POST /api/v1/tasks/:id/reconcile-dispatch` only when `agent.wait` no longer yields a receipt and the operator has independently verified the exact run's final `[agents/agent-command]` end event in the original Gateway journal. An embedded attempt ending, session idleness alone, or a tool call timing out is not evidence. The request is a **human attestation**: Clawtask checks its shape, exact saved run ID and timestamp bounds but does not read or authenticate the journal itself. Do not submit reconstructed or guessed evidence.
+
+Authenticate with the configured human bearer token (agent and external tokens are refused). Send JSON with `dispatchId` and `evidence` containing `runId`, the event timestamp converted to canonical UTC ISO 8601 with milliseconds as `endedAt`, and the exact message suffix `run <runId> ended with stopReason=stop` as `event`. Other event forms are not supported. Use the saved dispatch ID and run ID, not a replacement ID. This path requires a done task still assigned to the original agent, `recovery / recovery_required` with all six observations used, no other unresolved dispatch for that task, and a fresh describe from the connected Gateway proving the saved session is archived and idle.
+
+A successful transaction records the human actor, original IDs and attestation in `dispatch_reconciled` activity and changes only the owning dispatch to `completed / operator_reconciled`. Here `completed` releases queue ownership, **not** a successful model or business outcome. The task, run ID, wait counters, session binding and existing history are preserved. The adapter clears only the matching in-memory owner and wakes the ordinary queue. It does not submit the recovered run again. A repeated request for an already reconciled run does not write a second audit event. Read the task/dispatch and audit back; verify the next queued task separately by its own run ID. Conflict or unavailable Gateway leaves the owner held; re-read before taking further action.
+
 The implementation assumes one application process, SQLite, and one gateway. Local lifecycle locks do not promise cross-process serialization. Gateway expectedSessionId protects mutation identity, not end-to-end exactly-once execution.
 
 ## Transport

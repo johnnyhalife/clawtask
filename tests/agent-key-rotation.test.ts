@@ -65,6 +65,25 @@ function assertNoSecret(body: unknown, ...keys: string[]) {
   assert.ok(!text.includes('apiKeyHash'));
 }
 
+test('dispatch reconciliation requires a human and delegates only the exact dispatch and run',async()=>{
+  const {POST: reconcile}=await import('../src/app/api/v1/tasks/[id]/reconcile-dispatch/route');
+  const calls: unknown[]=[];
+  globalThis.__clawtask_adapter={reconcileDispatch:async(input:unknown)=>{calls.push(input);return 'reconciled';}} as any;
+  db.prepare('INSERT INTO external_systems(id,name,apiKeyHash) VALUES(?,?,?)').run('e','Synthetic',bcrypt.hashSync('synthetic-external',4));
+  const evidence={runId:'saved',endedAt:'2026-01-01T00:00:00.000Z',event:'run saved ended with stopReason=stop'};
+  const request=(token:string|null, body:unknown={dispatchId:'dispatch',evidence})=>new NextRequest('http://localhost/api',{
+    method:'POST',headers: token ? {Authorization:'Bearer '+token} : {},body:JSON.stringify(body),
+  });
+  for (const [token, code] of [[null,401],[oldKey,403],['synthetic-external',403]] as const) {
+    assert.equal((await reconcile(request(token),props('TEST-001'))).status,code);
+  }
+  assert.equal((await reconcile(request(humanKey,{dispatchId:'dispatch'}),props('TEST-001'))).status,400);
+  assert.equal((await reconcile(request(humanKey),props('missing'))).status,404);
+  assert.equal(calls.length,0);
+  assert.equal((await reconcile(request(humanKey),props('TEST-001'))).status,200);
+  assert.deepEqual(calls,[{taskId:'t',actorId:'h',dispatchId:'dispatch',evidence}]);
+});
+
 test('human idle rotation revokes old key, authenticates replacement, hides detail/list and emits no activity/logs/events', async()=>{
   const log=mock.method(console,'info',()=>{});
   const events: unknown[]=[]; const unsubscribe=addSseWriter(event=>events.push(event));
