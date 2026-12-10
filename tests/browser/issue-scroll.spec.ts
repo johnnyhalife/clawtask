@@ -11,7 +11,11 @@ async function fixture(page: Page, description = markdown, count = 45) {
   let comments = Array.from({ length: count }, (_, i) => makeComment(i));
   let failSend = false;
   await page.addInitScript(() => {
+    // These scroll fixtures inject events through the direct fallback; the real
+    // cross-tab transport is covered separately in shared-sse.spec.ts.
+    Object.defineProperty(window, 'SharedWorker', { value: undefined });
     const sources: any[] = [];
+    (window as any).testSseSourceCount = () => sources.length;
     (window as any).emitTestEvent = (event: unknown) => sources.forEach(s => s.onmessage?.({ data: JSON.stringify(event) }));
     (window as any).EventSource = class {
       onmessage: any; onerror: any;
@@ -44,11 +48,20 @@ async function fixture(page: Page, description = markdown, count = 45) {
   await expect(page.getByText('Synthetic comment ' + (count - 1), { exact: true })).toHaveCount(count ? 1 : 0);
   await expect(page.locator('.detail-mobile-shell')).toHaveCount(page.viewportSize()!.width < 768 ? 1 : 0);
   return {
+    async sourceCount() { return page.evaluate(() => (window as any).testSseSourceCount()); },
     async emit(type: string, data: unknown) { await page.evaluate(event => (window as any).emitTestEvent(event), { type, data }); },
     append() { const c = makeComment(comments.length); comments = [...comments, c]; return c; },
     failSend(value: boolean) { failSend = value; },
   };
 }
+test('issue and sidebar share a direct stream when SharedWorker is unavailable', async ({ page }) => {
+  const f = await fixture(page, '', 0);
+  await expect.poll(f.sourceCount).toBe(1);
+  const comment = f.append();
+  await f.emit('comment.added', comment);
+  await expect(page.getByText(comment.content, { exact: true })).toBeVisible();
+});
+
 const owner = (page: Page) => page.getByRole('region', { name: 'Issue content' });
 async function resizeIssue(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });

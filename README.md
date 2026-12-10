@@ -142,6 +142,7 @@ All responses follow the envelope:
 
 - **Single-user only**: One human, no interactive login. API writes use Bearer credentials. Keep the app on a trusted network; this is not a multi-user security boundary.
 - **Single OpenClaw instance**: The adapter connects to one gateway. Multi-gateway not supported.
+- **Live updates across tabs**: Tabs on the same origin share one browser SSE connection if SharedWorker is available. Otherwise each tab shares one connection between its views, and many tabs can still hit HTTP/1.1 limits. Existing views refresh missed data when their stream reconnects.
 - **No horizontal scaling**: The SSE subscriber set and adapter singleton are in-process. Running multiple Next.js instances will break realtime and dispatch.
 - **Agent must use the API**: The adapter dispatches tasks via a prompt that includes the API key and endpoint. The agent is expected to call the Clawtask API itself to post comments and update status. Agents that don't follow instructions may leave tasks stuck in `in_progress`.
 - **No true agent interruption**: Cancel resets DB state and posts a stop comment, but cannot forcibly kill a running agent turn mid-stream. The agent will see the cancellation when it next polls task state.
