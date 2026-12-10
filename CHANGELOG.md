@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Runtime
+- Node 26.13.1 (LTS) replaces the end-of-life Node 20. The Dockerfile pins `node:26.13.1-alpine` by digest in both stages, `engines.node` pins `26.13.1`, and quality CI reads that pin with `node-version-file`. `@types/node` moves to 26.6.7. better-sqlite3 12.10.0 ships a prebuilt binary for this ABI (`node-v147-linuxmusl-x64`). Tracked in johnnyhalife/apex#333.
+
+### CI
+- The image build runs on the cluster BuildKit service instead of a BuildKit container on the host Docker daemon. The ARC runner no longer needs the host Docker socket. Docker Hub login, the push and the `latest` tag stay the same.
+
 ### Features
 - Tasks independently inherit agent model/thinking defaults, with optional persisted API and desktop/mobile overrides and explicit Default clearing. Runtime preparation verifies the exact session before dispatch using non-admin authority; unsupported settings retain pending work instead of submitting. See docs/task-runtime.md for Gateway requirements and active-run edit semantics.
 - Sidebar projects show issue counts matching active status, priority, assignee, search and tag filters, with live task-event refresh.
@@ -17,7 +23,8 @@ All notable changes to this project are documented in this file.
 
 ### Bug fixes
 - Issue status and priority chip menus escape mobile metadata-row clipping using viewport-bounded body portals. Horizontal metadata scrolling and the single issue content scroller remain unchanged.
-- Conservative runtime preparation accepts catalog-optional patch thinking only with authoritative supported full describe proof. Requires an authenticated exact audited .5/.8 contract and matching nonempty lifecycle revisions; .3/.4, unaudited releases and incomplete metadata remain pending. Shares the existing fail-closed activity interpreter, including terminal status-only rows.
+- Runtime preparation qualifies every plain YYYY.M.P OpenClaw release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), so Gateway updates no longer stop dispatches. Releases below .5 and prerelease/custom labels remain pending with no agent submission.
+- Conservative runtime preparation accepts catalog-optional patch thinking only with authoritative supported full describe proof. Requires an authenticated qualified-release contract and matching nonempty lifecycle revisions; .3/.4, unaudited releases and incomplete metadata remain pending. Shares the existing fail-closed activity interpreter, including terminal status-only rows.
 - Initial runtime session creation durably binds the verified identity before describe/patch/readback. Failures and restart cannot adopt a replacement; unknown creation acknowledgment retains an explicit durable hold without replay or submission.
 - Issue detail keeps long descriptions and the full conversation in one accessible content scroller. Initial loads stay at the title; new comments follow only near the bottom, with deliberate jump/send scrolling. Mobile navigation reserves its safe area once and short viewports can scroll the reply form.
 - Agent API key rotation requires an authenticated human, atomically refuses pending/active/unresolved dispatch work, and reports concurrent changes or deletion instead of returning an unusable replacement. Settings retains actionable errors and one-time disclosure.

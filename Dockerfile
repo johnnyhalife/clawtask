@@ -1,5 +1,5 @@
 # ── Build ─────────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
 
 RUN apk add --no-cache python3 make g++
 
@@ -12,7 +12,7 @@ COPY . .
 RUN npm run build
 
 # ── Runtime ───────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS runner
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runner
 
 RUN apk add --no-cache sqlite
 

@@ -68,7 +68,7 @@ Agents use the authenticated comments API. Run completion is observed through ag
 
 ### Prerequisites
 
-- Node.js compatible with Next.js 16. Local lifecycle verification used Node 26.9.0 on Darwin arm64; quality CI uses Node 20.
+- Node.js compatible with Next.js 16. Local lifecycle verification used Node 26.9.0 on Darwin arm64; quality CI and the image use Node 26.13.1 (`engines.node` in package.json).
 - OpenClaw gateway running locally
 - An OpenClaw agent configured (e.g. `main`)
 
@@ -190,11 +190,11 @@ Johnny owns the main push and deployment. Before deployment, save the current im
 
 If a check fails, pause new assignments and followups. Verify all accepted runs and pending dispatches before reverting to the saved image digest. The old app can leave the additive tables in place, but it does not honor their ownership or recovery rules. Do not restore the database automatically or discard uncertain work. Keep failure evidence for diagnosis.
 
-Local evidence and limits: docs/plans/session-lifecycle.md. Node 20 CI and container behavior are separate from the completed Node 26 local checks.
+Local evidence and limits: docs/plans/session-lifecycle.md.
 
 ## Task runtime compatibility
 
-Task and subtask model/thinking defaults remain independently nullable and dynamic. Runtime preparation uses a 2026.10.5 minimum semantic baseline with exact qualified releases 2026.10.5 and 2026.10.8, and requires actual matching nonempty lifecycle revisions plus supported effective thinking on exact full describe readback. .3/.4, unaudited releases (including .6/.7), revisionless legacy sessions and missing proof remain pending with no agent submission; version alone is not sufficient. No Gateway upgrade or global-default change is performed. See [task runtime contract and limits](docs/task-runtime.md) and [qualified-release audit, rollout and legacy holds](docs/runtime-gateway-rollout.md).
+Task and subtask model/thinking defaults remain independently nullable and dynamic. Runtime preparation qualifies every plain YYYY.M.P release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), and requires actual matching nonempty lifecycle revisions plus supported effective thinking on exact full describe readback. .3/.4, releases below .5, prerelease/custom labels, revisionless legacy sessions and missing proof remain pending with no agent submission; version alone is not sufficient. No Gateway upgrade or global-default change is performed. See [task runtime contract and limits](docs/task-runtime.md) and [qualified-release audit, rollout and legacy holds](docs/runtime-gateway-rollout.md).
 
 After `npm run build`, `npm run test:browser` runs both upstream Playwright scroll specs and the standalone desktop/mobile runtime harness in sequence with failure propagation. Both use synthetic API/SSE and isolated temporary HOME; they do not prove real Gateway/provider acceptance.
 
