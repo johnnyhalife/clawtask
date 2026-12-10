@@ -21,7 +21,7 @@ try {
 try {for(const width of [1440,390]){
 const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});const errors=[];page.setDefaultTimeout(10000);page.setDefaultNavigationTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
 let task={id:'synthetic',issueId:'TEST-001',title:'Synthetic runtime',description:'Short fixture',status:'todo',priority:'medium',assigneeId:null,assigneeType:null,projectId:null,tags:[],subtasks:[],modelOverride:null,thinkingOverride:null,createdAt:'2026-01-01',updatedAt:'2026-01-01'};let reject=false;let writes=[];
-await page.addInitScript(()=>{window.EventSource=class {close(){}};});
+await page.addInitScript(()=>{Object.defineProperty(window,'SharedWorker',{value:undefined});window.EventSource=class {close(){}};});
 await page.route('**/api/**',async route=>{const url=new URL(route.request().url());const method=route.request().method();let data=[];let status=200;
 if(url.pathname.endsWith('/auth/token'))data={token:'synthetic'};
 else if(url.pathname.endsWith('/config'))data={appName:'Fixture'};

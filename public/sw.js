@@ -43,6 +43,9 @@ self.addEventListener('fetch', (event) => {
   // Never convert a failed API request into a synthetic worker response.
   if (API_PATTERN.test(pathname) || request.headers.get('accept')?.includes('text/event-stream')) return;
 
+  // Let the browser revalidate the shared transport script rather than pinning it in the PWA cache.
+  if (pathname === '/sse-worker.js') return;
+
   // Static assets → cache-first
   const isStatic = STATIC_PATTERNS.some((pattern) => pattern.test(pathname));
   if (isStatic) {
