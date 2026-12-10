@@ -1,59 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { scrollToBottomKey } from './scroll-to-bottom-key';
 
-const longDescription = Array.from({ length: 70 }, (_, i) => 'Paragraph ' + i + ': synthetic description with enough detail to overflow a small viewport.').join('\n\n')
-  + '\n\nhttps://example.invalid/' + 'segment'.repeat(100);
-const markdown = longDescription + '\n\n' + ['~~~text', 'wide code '.repeat(100), '~~~', '', '| Column | Value |', '| --- | --- |', '| Long | ' + 'word'.repeat(150) + ' |'].join('\n');
-const makeComment = (i: number) => ({ id: 'comment-' + i, taskId: 'synthetic', authorId: 'human', authorType: 'human', author: { displayName: 'Test reader' }, type: 'message', content: 'Synthetic comment ' + i, createdAt: new Date(1700000000000 + i * 600000).toISOString() });
+import { fixture, markdown, makeComment } from './issue-fixture';
 
-async function fixture(page: Page, description = markdown, count = 45) {
-  let task = { id: 'synthetic', issueId: 'TEST-001', title: 'Synthetic scroll regression', description, status: 'todo', priority: 'medium', assigneeId: null, assigneeType: null, projectId: null, tags: [], subtasks: [], createdAt: '2026-01-01', updatedAt: '2026-01-01' };
-  let comments = Array.from({ length: count }, (_, i) => makeComment(i));
-  let failSend = false;
-  await page.addInitScript(() => {
-    // These scroll fixtures inject events through the direct fallback; the real
-    // cross-tab transport is covered separately in shared-sse.spec.ts.
-    Object.defineProperty(window, 'SharedWorker', { value: undefined });
-    const sources: any[] = [];
-    (window as any).testSseSourceCount = () => sources.length;
-    (window as any).emitTestEvent = (event: unknown) => sources.forEach(s => s.onmessage?.({ data: JSON.stringify(event) }));
-    (window as any).EventSource = class {
-      onmessage: any; onerror: any;
-      constructor() { sources.push(this); }
-      close() { const i = sources.indexOf(this); if (i >= 0) sources.splice(i, 1); }
-    };
-  });
-  await page.route('**/api/**', async route => {
-    const url = new URL(route.request().url());
-    let data: unknown = [];
-    let status = 200;
-    if (url.pathname.endsWith('/auth/token')) data = { token: 'synthetic-browser-token' };
-    else if (url.pathname.endsWith('/config')) data = { appName: 'Test workspace' };
-    else if (url.pathname.endsWith('/comments')) {
-      if (route.request().method() === 'POST') {
-        if (failSend) status = 500;
-        else comments = [...comments, { ...makeComment(comments.length), content: route.request().postDataJSON().content }];
-      }
-      data = comments;
-    } else if (url.pathname.endsWith('/activity')) data = [];
-    else if (url.pathname === '/api/v1/tasks') data = { tasks: [task], total: 1, page: 1, limit: 500 };
-    else if (url.pathname.startsWith('/api/v1/tasks/')) {
-      if (route.request().method() === 'PATCH') task = { ...task, ...route.request().postDataJSON() };
-      data = task;
-    }
-    await route.fulfill({ status, json: status === 200 ? { ok: true, data } : { ok: false, error: { message: 'Synthetic send rejected' } } });
-  });
-  await page.goto('/issues/test-001');
-  await expect(page.getByRole('heading', { name: task.title })).toBeVisible();
-  await expect(page.getByText('Synthetic comment ' + (count - 1), { exact: true })).toHaveCount(count ? 1 : 0);
-  await expect(page.locator('.detail-mobile-shell')).toHaveCount(page.viewportSize()!.width < 768 ? 1 : 0);
-  return {
-    async sourceCount() { return page.evaluate(() => (window as any).testSseSourceCount()); },
-    async emit(type: string, data: unknown) { await page.evaluate(event => (window as any).emitTestEvent(event), { type, data }); },
-    append() { const c = makeComment(comments.length); comments = [...comments, c]; return c; },
-    failSend(value: boolean) { failSend = value; },
-  };
-}
 test('issue and sidebar share a direct stream when SharedWorker is unavailable', async ({ page }) => {
   const f = await fixture(page, '', 0);
   await expect.poll(f.sourceCount).toBe(1);
