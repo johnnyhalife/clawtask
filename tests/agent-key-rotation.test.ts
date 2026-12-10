@@ -84,6 +84,34 @@ test('dispatch reconciliation requires a human and delegates only the exact disp
   assert.deepEqual(calls,[{taskId:'t',actorId:'h',dispatchId:'dispatch',evidence}]);
 });
 
+test('approval recovery endpoint is human-only and never accepts a caller-supplied terminal receipt', async()=>{
+  const {POST: resume}=await import('../src/app/api/v1/tasks/[id]/resume-approved/route');
+  const calls: unknown[]=[];
+  let result='run_unverified';
+  globalThis.__clawtask_adapter={resumeApproved:async(input:unknown)=>{calls.push(input);return result;}} as any;
+  db.prepare('INSERT INTO external_systems(id,name,apiKeyHash) VALUES(?,?,?)').run('e','Synthetic',bcrypt.hashSync('synthetic-external',4));
+  const ids={dispatchId:'saved',runId:'saved',approvalCommentId:'approval',skipCommentIds:['old']};
+  const request=(token:string|null,body:unknown=ids)=>new NextRequest('http://localhost/api',{
+    method:'POST',headers:token ? {Authorization:'Bearer '+token} : {},body:JSON.stringify(body),
+  });
+  const task=props('TEST-001');
+  for (const [token,code] of [[null,401],[oldKey,403],['synthetic-external',403]] as const) {
+    assert.equal((await resume(request(token),task)).status,code);
+  }
+  for (const body of [{...ids,skipCommentIds:['old','old']},{...ids,skipCommentIds:['approval']},
+      {...ids,evidence:{status:'ok'}},{...ids,skipCommentIds:undefined}]) {
+    assert.equal((await resume(request(humanKey,body),task)).status,400);
+  }
+  assert.equal((await resume(request(humanKey),props('missing'))).status,404);
+  assert.equal(calls.length,0);
+  const rejected=await resume(request(humanKey),task);
+  assert.equal(rejected.status,409);
+  assert.equal((await rejected.json()).error.code,'RUN_UNVERIFIED');
+  assert.deepEqual(calls,[{taskId:'t',actorId:'h',...ids}]);
+  result='reconciled';
+  assert.equal((await resume(request(humanKey),task)).status,200);
+});
+
 test('human idle rotation revokes old key, authenticates replacement, hides detail/list and emits no activity/logs/events', async()=>{
   const log=mock.method(console,'info',()=>{});
   const events: unknown[]=[]; const unsubscribe=addSseWriter(event=>events.push(event));

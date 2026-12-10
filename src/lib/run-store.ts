@@ -5,6 +5,7 @@ export interface Dispatch {
   id: string; taskId: string; agentId: string; sessionKey: string;
   runtimeSettings?: string | null; runtimeSessionRevision?: string | null;
   commentId: string | null; runId: string | null; state: string; attempts: number;
+  errorCode?: string | null;
 }
 
 export class AssignmentConflict extends Error {}

@@ -74,6 +74,18 @@ Authenticate with the configured human bearer token (agent and external tokens a
 
 A successful transaction records the human actor, original IDs and attestation in `dispatch_reconciled` activity and changes only the owning dispatch to `completed / operator_reconciled`. Here `completed` releases queue ownership, **not** a successful model or business outcome. The task, run ID, wait counters, session binding and existing history are preserved. The adapter clears only the matching in-memory owner and wakes the ordinary queue. It does not submit the recovered run again. A repeated request for an already reconciled run does not write a second audit event. Read the task/dispatch and audit back; verify the next queued task separately by its own run ID. Conflict or unavailable Gateway leaves the owner held; re-read before taking further action.
 
+### Resume an approved comment on an in-progress task
+
+Use `POST /api/v1/tasks/:id/resume-approved` with the configured human bearer token and these JSON fields:
+
+- `dispatchId` and `runId`: the exact saved owner of the original agent, in `recovery / recovery_required` with the wait budget exhausted.
+- `approvalCommentId`: the existing, never-submitted human message with the text `approved` (ignoring case and surrounding spaces), written by the authenticated operator. It must be the newest pending comment; this endpoint does not create an approval or infer it from free text.
+- `skipCommentIds`: the exact IDs of **all** older, never-submitted human messages also pending for this task, or `[]` if none. Providing an ID explicitly skips dispatch for that message; the comment and dispatch history are retained. Review the comments before skipping them. Other unresolved work or a changed selection returns a conflict.
+
+The adapter asks the connected Gateway for an exact `agent.wait` receipt with status `ok`, a valid end time, and no yield. It then requires a fresh `sessions.describe` of the original, unarchived session with idle status and an explicitly empty list of active run IDs. The exact-run wait contract joins terminal replay publication on OpenClaw 2026.12.5 (see its [agent loop documentation](https://docs.openclaw.ai/concepts/agent-loop)). A timeout, a newer run, an audit lifecycle event that omits whether the run yielded, or an idle session alone is **not** a substitute for this receipt. No caller-supplied evidence is accepted. If the Gateway no longer has this receipt, this endpoint does not unblock the task.
+
+The commit retires the stale owner, explicitly skips the selected older dispatches, and records `dispatch_approval_resumed` with the original IDs and existing approval dispatch ID. It preserves the same session and leaves the task in progress; it does not mark business work successful. The ordinary queue then uses the existing approval dispatch ID once and verifies the original session again. If the approval no longer says `approved` or the task is no longer in progress, that approval is held rather than submitted or used to reopen the task. An identical recovery request does not repeat the state change or write another audit event. Success means recovery was committed, **not** that the approval was submitted, accepted or completed; verify the new dispatch separately. The done-task journal endpoint above is unchanged.
+
 The implementation assumes one application process, SQLite, and one gateway. Local lifecycle locks do not promise cross-process serialization. Gateway expectedSessionId protects mutation identity, not end-to-end exactly-once execution.
 
 ## Transport

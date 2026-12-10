@@ -91,6 +91,101 @@ test('operator recovery rejects changed durable state and rolls back if the audi
  assert.deepEqual(row(),saved);assert.equal(f.conn.currentRunId,saved.runId);assert.equal(sends(f).length,1);
 });
 
+async function heldApproval() {
+ const {f,saved}=await staleOwner();
+ status('t','in_progress');
+ status('next','blocked');
+ const session=f.get(saved.sessionKey);
+ Object.assign(session,{archived:false,status:'done',activeRunIds:[],lastRunId:'unrelated'});
+ follow('earlier');follow('approved-comment');
+ db.prepare("UPDATE comments SET content='approved' WHERE id='approved-comment'").run();
+ const input={taskId:'t',actorId:'h',dispatchId:saved.id,runId:saved.runId,
+  approvalCommentId:'approved-comment',skipCommentIds:['earlier']};
+ const terminal={runId:saved.runId,status:'ok',endedAt:Date.now()};
+ f.setHandler((m,p)=>m==='agent.wait' && p.runId===saved.runId ? terminal : undefined);
+ return {f,saved,session,input,terminal};
+}
+
+test('approval recovery retires only the old owner, preserves history, and submits the selected comment once',async()=>{
+ const {f,saved,input}=await heldApproval();
+ const approval=db.prepare("SELECT id FROM task_dispatches WHERE commentId='approved-comment'").pluck().get();
+ const replays=await Promise.all([f.control.resumeApproved(f.conn,input),f.control.resumeApproved(f.conn,input)]);
+ assert.deepEqual(replays,['reconciled','already_reconciled']);
+ assert.equal(f.conn.currentRunId,null);
+ assert.deepEqual(row(),{...saved,state:'completed',errorCode:'operator_retired_for_approval'});
+ assert.equal(db.prepare("SELECT status FROM tasks WHERE id='t'").pluck().get(),'in_progress');
+ assert.equal(db.prepare("SELECT errorCode FROM task_dispatches WHERE commentId='earlier'").pluck().get(),'operator_skipped_for_approval');
+ assert.equal(db.prepare("SELECT content FROM comments WHERE id='earlier'").pluck().get(),'earlier');
+ const audit=db.prepare("SELECT meta FROM activity WHERE verb='dispatch_approval_resumed'").pluck().all() as string[];
+ assert.equal(audit.length,1);
+ assert.equal(JSON.parse(audit[0]).approvalDispatchId,approval);
+ assert.equal(JSON.parse(audit[0]).runId,saved.runId);
+ assert.equal(await f.control.resumeApproved(f.conn,{...input,skipCommentIds:[]}),'conflict');
+ await f.create().pump(f.conn);await f.control.pump(f.conn);
+ assert.deepEqual(sends(f).map(c=>[c.params.message,c.params.idempotencyKey]),[['t',saved.id],['approved-comment',approval]]);
+ assert.equal(sends(f)[1].params.expectedExistingSessionId,'session-'+saved.sessionKey);
+ assert.equal(patches(f).length,0);
+});
+
+test('approval recovery refuses a timeout, another run, a yielded run, or a missing end timestamp despite idle session',async()=>{
+ const {f,saved,input,terminal}=await heldApproval();
+ for(const proof of [{...terminal,status:'timeout'}, {...terminal,runId:'unrelated'},
+  {...terminal,yielded:true}, {...terminal,endedAt:NaN}, {...terminal,endedAt:0},undefined]) {
+  f.setHandler(m=>m==='agent.wait'?proof:undefined);
+  assert.equal(await f.control.resumeApproved(f.conn,input),'run_unverified');
+  assert.deepEqual(row(),saved);
+ }
+ assert.equal(f.conn.currentRunId,saved.runId);
+ assert.equal(sends(f).length,1);
+});
+
+test('approval recovery requires the exact original, unarchived and explicitly idle session',async()=>{
+ const {f,saved,input,session,terminal}=await heldApproval();
+ for(const changed of [{status:'queued'}, {hasActiveRun:true}, {activeRunIds:['different']},
+  {activeRunIds:undefined}, {sessionId:'replaced'}, {archived:true}]) {
+  f.setHandler(m=>m==='agent.wait'?terminal:m==='sessions.describe'?{session:{...session,...changed}}:undefined);
+  assert.equal(await f.control.resumeApproved(f.conn,input),'session_unverified');
+  assert.deepEqual(row(),saved);
+ }
+});
+
+test('approval recovery refuses ambiguous, non-approval, or concurrently changed queued input',async()=>{
+ const {f,saved,input,terminal}=await heldApproval();
+ for(const wrong of [{skipCommentIds:[]},{actorId:'other'},{approvalCommentId:'earlier',skipCommentIds:['approved-comment']}]) {
+  assert.equal(await f.control.resumeApproved(f.conn,{...input,...wrong}),'conflict');
+ }
+ f.setHandler(m=>{
+  if(m==='agent.wait') return terminal;
+  if(m==='sessions.describe') follow('new-comment');
+ });
+ assert.equal(await f.control.resumeApproved(f.conn,input),'conflict');
+ assert.deepEqual(row(),saved);
+ assert.equal(db.prepare("SELECT count(*) FROM task_dispatches WHERE taskId='t' AND state='pending'").pluck().get(),3);
+});
+
+test('approval recovery rolls back on audit failure and never sends an edited approval after release',async()=>{
+ const {f,saved,input}=await heldApproval();
+ db.exec("CREATE TRIGGER refuse_approval BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'audit rejected'); END;");
+ await assert.rejects(f.control.resumeApproved(f.conn,input),/audit rejected/);
+ assert.deepEqual(row(),saved);
+ assert.equal(db.prepare("SELECT state FROM task_dispatches WHERE commentId='earlier'").pluck().get(),'pending');
+ db.exec('DROP TRIGGER refuse_approval;');
+ assert.equal(await f.control.resumeApproved(f.conn,input),'reconciled');
+ db.prepare("UPDATE comments SET content='do not proceed' WHERE id='approved-comment'").run();
+ await f.control.pump(f.conn);
+ assert.equal(sends(f).length,1);
+ assert.equal(db.prepare("SELECT state FROM task_dispatches WHERE commentId='approved-comment'").pluck().get(),'pending');
+});
+
+test('approval recovery does not reopen a task closed after queue release',async()=>{
+ const {f,input}=await heldApproval();
+ assert.equal(await f.control.resumeApproved(f.conn,input),'reconciled');
+ status('t','done');
+ await f.control.pump(f.conn);
+ assert.equal(db.prepare("SELECT status FROM tasks WHERE id='t'").pluck().get(),'done');
+ assert.equal(sends(f).length,1);
+});
+
 test('describe uses the portable key-only Gateway contract first',async()=>{
  const f=fake();await f.control.pump(f.conn);
  const describe=f.calls.find(c=>c.method==='sessions.describe');
