@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file.
 - All Issues includes every status by default. Status selections are explicit, including Backlog and Archived. Issue detail has Previous/Next buttons and unmodified left/right arrow shortcuts in the same grouped order, using the saved grouping preference.
 - Durable per-agent run ownership and FIFO human followups. Unknown acceptance, timeout and connection loss retain work instead of repeating it.
 - Done task sessions archive only after terminal run observation and idle gateway checks. Followups restore the same session before dispatch. Task responses expose dispatch and cleanup recovery state.
+- An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal; humans can inspect it via the approval requests API. Recording a proposal does not approve work, change task status, or release execution ownership.
+- Operators with a separate approval token can record one immutable approval or rejection of an exact checkpoint from the issue page or API. The decision survives restart, is not inferred from comments, and does not resume work or change queue ownership.
 
 ### Database
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.

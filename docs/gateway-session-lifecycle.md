@@ -2,6 +2,37 @@
 
 Contract inspected from the installed OpenClaw 2026.9.9 distribution on 2026-10-09. Fake-gateway tests are not real-gateway proof. Step 8 remains required.
 
+## Approval checkpoint proposals
+
+This API records what an agent wants a human to review. A proposal is **not** an approval, a Gateway terminal receipt, a reservation, or a dispatch. Recording a proposal does not change comment admission, release the agent slot, or continue a run. Do not treat an ordinary comment as approval of a proposal.
+
+An assigned agent can POST to /api/v1/tasks/:id/approval-requests (UUID or issue ID). Read the current dispatch ID and run ID from the task detail API. First creation requires a matching running dispatch, an open assigned task, and a saved session with a nonempty lifecycle revision. Use the agent token, a retained Git branch or tag ref, and a full lowercase Git commit hash. State and session identity are assigned by the server; OID and ref syntax are validated, but their existence and repository binding are not proven by registration.
+
+```sh
+curl --fail-with-body -X POST "$CLAWTASK_URL/api/v1/tasks/$TASK_ID/approval-requests" -H "Authorization: Bearer $CLAWTASK_API_KEY" -H 'Content-Type: application/json' -d '{"dispatchId":"example-dispatch","runId":"example-run","action":"Publish reviewed commit","scope":"Only the specified review branch, if its remote head is unchanged","checkpoint":{"kind":"git","ref":"refs/heads/reviewed","commit":"1111111111111111111111111111111111111111"}}'
+```
+
+A new proposal returns 201 and state proposed. Repeating identical content for the same dispatch while still assigned returns the original proposal (200), even if the run has since ended. An attempt to change action, scope, checkpoint, or run identity conflicts (409); an unknown, pending, stale or unbound dispatch cannot create a proposal. Malformed input returns 400, missing/invalid auth returns 401, and actors without the required role or assignment get 403. GET on the same route returns proposals to an authenticated human, or only that agent's own proposals to the currently assigned agent. Do not include credentials or private payloads in the proposal text.
+
+Startup creates task_approval_requests if missing without reinterpreting or replaying existing dispatches. On downgrade the old application ignores the new table; keep it with the DB and still follow the normal recovery/rollback procedure. Legacy runs that do not have a recorded lifecycle revision cannot create a new proposal via this endpoint. Operator run recovery rules remain unchanged.
+
+### Recording a human decision
+
+In issue detail on desktop or mobile, open **Approval requests**, review the action, scope, full ref and commit, then select **Approve** or **Reject** and confirm with the operator approval token. The panel reads on open or refresh; it does not infer approval from the issue chat. A decision is a durable record of what the operator selected, not authorization to perform any action in this release. No Gateway RPC, run submission, queue change, task transition, comment, or slot release is caused by this endpoint.
+
+```bash
+curl --fail-with-body -X POST "$CLAWTASK_URL/api/v1/tasks/$TASK_ID/approval-requests/$REQUEST_ID/decision" \
+  -H "Authorization: Bearer $CLAWTASK_UI_TOKEN" -H 'Content-Type: application/json' \
+  -H "X-ClawTask-Approval-Token: $CLAWTASK_APPROVAL_TOKEN" \
+  -d '{"decision":"approved"}'
+```
+
+The body must contain only `decision` (`approved` or `rejected`). The server derives the actor from the existing human UI-token authority; this does not introduce per-user credentials. The normal UI credential is available through the private-network bootstrap route, so decisions additionally require the separate, operator-held `CLAWTASK_APPROVAL_TOKEN` in the `X-ClawTask-Approval-Token` header. The UI clears it after submission and does not store it. Missing or unsafe server configuration returns 503; an absent or invalid operator token returns 403. See the [deployment instructions](../DEPLOY.md#enabling-checkpoint-decisions). A new receipt returns 201 with `requestId`, `actorId`, `decision` and `createdAt`. The same human and choice get the same receipt (200), even if the task has since closed. An attempted reversal, conflicting actor, or stale undecided request returns 409. Unknown request or a request belonging to a different task returns 404, malformed input 400, missing/invalid auth 401, and agent/external credentials 403. The GET listing retains `state: proposed` for the immutable proposal and adds `decisionAvailable` and, after a decision, a separate `decision` receipt. After an uncertain POST, read the specific request from GET before retrying.
+
+First decisions require an open assigned task (Todo, In Progress or Blocked), the original dispatch and saved session ID/key/revision, no pending session creation or cleanup, and no later dispatch for the task (even queued). An open task can still accept the decision after its original run closes, if these local bindings remain exact. This does not establish that the Gateway session or Git artifact still exists. Safe continuation must independently verify the terminal run receipt, the session revision and checkpoint artifact before it may dispatch; it is out of scope here.
+
+Startup adds `task_approval_decisions` if missing and requires no data backfill. Existing proposals are undecided; old application versions ignore the new table. Keep it in backups. For local verification, run `npm test` and `npm run build && npm run test:browser`.
+
 ## Verified requests and responses
 
 - sessions.describe params: {key, agentId?}; includeDerivedTitles/includeLastMessage are optional. Response is {session:null} when missing, otherwise {session:{sessionId, archived, hasActiveRun, activeRunIds?, status, ...}}. activeRunIds may be omitted. Activity evidence is validated as described below; missing hasActiveRun alone is not proof of idle.
