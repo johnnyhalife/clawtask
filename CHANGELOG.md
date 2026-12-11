@@ -22,7 +22,7 @@ All notable changes to this project are documented in this file.
 - Startup adds task_dispatches and task_sessions with CREATE TABLE IF NOT EXISTS. Existing task, comment, and activity records remain unchanged.
 
 ### Bug fixes
-- ClawTask atomically records the exact run end already observed by the adapter before it releases ownership. Pending, yielded, malformed, or ambiguous waits still hold the slot; local observation cannot replace a missing Gateway receipt.
+- ClawTask atomically records the exact run end already observed by the adapter before it releases ownership. Pending, yielded, restart-interrupted, malformed, or ambiguous waits still hold the slot; local observation cannot replace a missing Gateway receipt.
 - The live-update endpoint releases its event subscription and heartbeat when a client disconnects. Event format and reconnect behavior are unchanged.
 - Runtime preparation qualifies every plain YYYY.M.P OpenClaw release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), so Gateway updates no longer stop dispatches. Releases below .5 and prerelease/custom labels remain pending with no agent submission.
 - Conservative runtime preparation accepts catalog-optional patch thinking only with authoritative supported full describe proof. Requires an authenticated qualified-release contract and matching nonempty lifecycle revisions; .3/.4, unaudited releases and incomplete metadata remain pending. Shares the existing fail-closed activity interpreter, including terminal status-only rows.

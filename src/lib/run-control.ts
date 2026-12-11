@@ -23,6 +23,8 @@ function observedRunEnd(result: any, runId: string | null): WaitObservation | nu
   if (!runId || result?.runId !== runId || (result.status !== 'ok' && result.status !== 'error')
     || (result.yielded !== undefined && result.yielded !== false)
     || (result.pendingError !== undefined && result.pendingError !== false)
+    // The Gateway may still resume a run interrupted by its own restart.
+    || result.stopReason === 'restart'
     || !timestamp(result.endedAt)) return null;
   const startedAt = result.startedAt;
   if (startedAt !== undefined && (!timestamp(startedAt) || startedAt > result.endedAt)) return null;

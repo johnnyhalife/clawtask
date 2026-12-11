@@ -75,7 +75,8 @@ test('a valid wait is durably recorded with the exact dispatch identity before r
 
 test('incomplete, pending or malformed waits do not record evidence or release the slot',async()=>{
  const f=fake();task('next');await f.control.pump(f.conn);
- const replies=[{endedAt:Infinity},{endedAt:0},{pendingError:true},{yielded:'unknown'},{startedAt:124},{status:'timeout'}];
+ const replies=[{endedAt:Infinity},{endedAt:0},{pendingError:true},{yielded:'unknown'},{startedAt:124},{status:'timeout'},
+  {status:'error',stopReason:'restart'}];
  for(const reply of replies){
   db.prepare('UPDATE task_dispatches SET attempts=0 WHERE taskId=?').run('t');
   f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123,...reply} : undefined);
