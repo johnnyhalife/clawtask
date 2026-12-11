@@ -14,12 +14,12 @@ All notable changes to this project are documented in this file.
 - Authenticated human operators can resume an existing approved comment on an in-progress task after the Gateway verifies the exact exhausted run ended and the original session is idle. Recovery preserves comment history, audits explicitly skipped older messages, and never replays the old run.
 - If the run receipt is gone, operators can hand off the approved work to a separate staged task after verifying the original Gateway session remains manually archived. The retired task is not replayed or marked successful.
 - Authenticated human operators can reconcile an exhausted dispatch for a done task using verified run-end journal evidence and the original archived, idle session. The operation audits release of the old owner without replaying it or claiming success.
-- An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal; humans can inspect it via the approval requests API. Recording a proposal does not approve work, change task status, or release execution ownership.
 - Tasks independently inherit agent model/thinking defaults, with optional persisted API and desktop/mobile overrides and explicit Default clearing. Runtime preparation verifies the exact session before dispatch using non-admin authority; unsupported settings retain pending work instead of submitting. See docs/task-runtime.md for Gateway requirements and active-run edit semantics.
 - Sidebar projects show issue counts matching active status, priority, assignee, search and tag filters, with live task-event refresh.
 - All Issues includes every status by default. Status selections are explicit, including Backlog and Archived. Issue detail has Previous/Next buttons and unmodified left/right arrow shortcuts in the same grouped order, using the saved grouping preference.
 - Durable per-agent run ownership and FIFO human followups. Unknown acceptance, timeout and connection loss retain work instead of repeating it.
 - Done task sessions archive only after terminal run observation and idle gateway checks. Followups restore the same session before dispatch. Task responses expose dispatch and cleanup recovery state.
+- An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal; humans can inspect it via the approval requests API. Recording a proposal does not approve work, change task status, or release execution ownership.
 
 ### Database
 - Additive `task_dispatches.operatorApproved` column (`INTEGER NOT NULL DEFAULT 0`, with startup migration of pending `operator_approved_followup` rows) and partial index `idx_dispatch_pending_task` preserve historical rows and per-task FIFO queue order.
