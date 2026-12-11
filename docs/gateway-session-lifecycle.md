@@ -2,6 +2,20 @@
 
 Contract inspected from the installed OpenClaw 2026.9.9 distribution on 2026-10-09. Fake-gateway tests are not real-gateway proof. Step 8 remains required.
 
+## Approval checkpoint proposals
+
+This API records what an agent wants a human to review. A proposal is **not** an approval, a Gateway terminal receipt, a reservation, or a dispatch. There is no approval button, continuation, change to comment admission, or release of the agent slot in this phase. Do not treat an ordinary comment as approval of a proposal.
+
+An assigned agent can POST to /api/v1/tasks/:id/approval-requests (UUID or issue ID). Read the current dispatch ID and run ID from the task detail API. First creation requires a matching running dispatch, an open assigned task, and a saved session with a nonempty lifecycle revision. Use the agent token, a retained Git branch or tag ref, and a full lowercase Git commit hash. State and session identity are assigned by the server; OID and ref syntax are validated, but their existence and repository binding are not proven by registration.
+
+```sh
+curl --fail-with-body -X POST "$CLAWTASK_URL/api/v1/tasks/$TASK_ID/approval-requests" -H "Authorization: Bearer $CLAWTASK_API_KEY" -H 'Content-Type: application/json' -d '{"dispatchId":"example-dispatch","runId":"example-run","action":"Publish reviewed commit","scope":"Only the specified review branch, if its remote head is unchanged","checkpoint":{"kind":"git","ref":"refs/heads/reviewed","commit":"1111111111111111111111111111111111111111"}}'
+```
+
+A new proposal returns 201 and state proposed. Repeating identical content for the same dispatch while still assigned returns the original proposal (200), even if the run has since ended. An attempt to change action, scope, checkpoint, or run identity conflicts (409); an unknown, pending, stale or unbound dispatch cannot create a proposal. Malformed input returns 400, missing/invalid auth returns 401, and actors without the required role or assignment get 403. GET on the same route returns proposals to an authenticated human, or only that agent's own proposals to the currently assigned agent. Do not include credentials or private payloads in the proposal text.
+
+Startup creates task_approval_requests if missing without reinterpreting or replaying existing dispatches. On downgrade the old application ignores the new table; keep it with the DB and still follow the normal recovery/rollback procedure. Legacy runs that do not have a recorded lifecycle revision cannot create a new proposal via this endpoint. Operator run recovery rules remain unchanged.
+
 ## Verified requests and responses
 
 - sessions.describe params: {key, agentId?}; includeDerivedTitles/includeLastMessage are optional. Response is {session:null} when missing, otherwise {session:{sessionId, archived, hasActiveRun, activeRunIds?, status, ...}}. activeRunIds may be omitted. Activity evidence is validated as described below; missing hasActiveRun alone is not proof of idle.
