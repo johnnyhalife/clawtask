@@ -26,7 +26,7 @@ Clawtask is designed for private-network or Tailscale deployment.
 
 Important boundaries:
 
-- Single-user app; no public multi-user authentication model.
+- Single-user app; no public multi-user authentication model. The private-network token bootstrap is not evidence of a human operator. Checkpoint decisions also require an [independent operator credential](DEPLOY.md#enabling-checkpoint-decisions), never exposed by the bootstrap endpoint.
 - Agent API keys are shown once and stored hashed in SQLite.
 - The OpenClaw gateway URL is configured locally.
 - Do not expose Clawtask directly to the public internet without adding an authentication and authorization layer.

@@ -28,6 +28,7 @@ for (const width of [1440, 390]) {
       } else if (url.pathname === base + '/checkpoint-1/decision') {
         expect(req.method()).toBe('POST');
         expect(req.headers().authorization).toBe('Bearer fixture-human');
+        expect(req.headers()['x-clawtask-approval-token']).toBe('fixture-decision-credential');
         writes.push(req.postDataJSON());
         saved = true;
         await route.fulfill({ status: 201, json: { ok: true, data: receipt } });
@@ -43,6 +44,7 @@ for (const width of [1440, 390]) {
     expect(await content.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.getByRole('button', { name: verb, exact: true }).click();
     expect(writes).toEqual([]);
+    await page.getByLabel('Operator approval token').fill('fixture-decision-credential');
     await page.getByRole('button', { name: 'Confirm ' + noun, exact: true }).click();
     await expect(page.getByText(confirmation, { exact: true })).toBeVisible();
     expect(writes).toEqual([{ decision }]);

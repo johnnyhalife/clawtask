@@ -94,6 +94,10 @@ CMD ["node", "server.js"]
 
 ---
 
+## Enabling checkpoint decisions
+
+Decision writes are off unless `CLAWTASK_APPROVAL_TOKEN` is set in the application server environment. Generate an independent random token (for example, `openssl rand -hex 32`) and supply it through your deployment secret management. Do not reuse the UI or agent token, pass it to agent environments, commit it, expose it in logs, or bake it into the image. Set it only for the ClawTask app and share it through the approved channel with operators who may decide. Use HTTPS or the deployment’s trusted transport; never log the `X-ClawTask-Approval-Token` header. The application requires at least 32 characters and refuses the normal UI token as this setting. Other app functions work without it.
+
 ## Docker Compose
 
 ```yaml
