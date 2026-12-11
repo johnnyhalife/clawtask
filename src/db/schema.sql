@@ -147,3 +147,21 @@ CREATE TABLE IF NOT EXISTS task_sessions (
   cleanupAttempts INTEGER NOT NULL DEFAULT 0,
   errorCode TEXT
 );
+
+-- An immutable proposal is not a decision, terminal receipt, or dispatch.
+CREATE TABLE IF NOT EXISTS task_approval_requests (
+  id TEXT PRIMARY KEY,
+  taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  agentId TEXT NOT NULL,
+  dispatchId TEXT NOT NULL UNIQUE REFERENCES task_dispatches(id) ON DELETE CASCADE,
+  runId TEXT NOT NULL,
+  sessionKey TEXT NOT NULL,
+  sessionId TEXT NOT NULL,
+  sessionRevision TEXT NOT NULL,
+  action TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  checkpointRef TEXT NOT NULL,
+  checkpointCommit TEXT NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_task ON task_approval_requests(taskId, createdAt);
