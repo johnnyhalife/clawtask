@@ -21,6 +21,7 @@ const tokenHash = (key: string) => bcrypt.hashSync(key, 4);
 let db: Database.Database;
 let root: string;
 let databaseFile: string;
+const operatorSecret = 'unique-synthetic-test-operator-secret';
 const props = (id = 'TEST-001') => ({ params: Promise.resolve({ id }) });
 const request = (method: string, token?: string, body?: unknown) => new NextRequest('http://localhost/api', {
   method,
@@ -43,12 +44,14 @@ beforeEach(() => {
   db.exec("INSERT INTO task_dispatches(id,taskId,agentId,sessionKey,runId,state,runtimeSessionRevision) VALUES ('run-1','task','owner','agent:one:clawtask:task','run-1','running','revision-1')");
   db.exec("INSERT INTO task_sessions(taskId,agentId,sessionKey,sessionId) VALUES ('task','owner','agent:one:clawtask:task','session-1')");
   process.env.CLAWTASK_UI_TOKEN = 'human-key';
+  process.env.CLAWTASK_APPROVAL_TOKEN = operatorSecret;
   globalThis.__clawtask_db = db;
 });
 
 afterEach(() => {
   globalThis.__clawtask_db = undefined;
   delete process.env.CLAWTASK_UI_TOKEN;
+  delete process.env.CLAWTASK_APPROVAL_TOKEN;
   db.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -118,8 +121,11 @@ test('malformed input cannot persist a request or supply its own decision or ide
   assert.equal(db.prepare('SELECT count(*) FROM task_approval_requests').pluck().get(),0);
 });
 
-const decide = (requestId: string, body: unknown, token: string | null = 'human-key', id = 'TEST-001') =>
-  decideRoute(request('POST', token ?? undefined, body), { params: Promise.resolve({ id, requestId }) });
+const decide = (requestId: string, body: unknown, token: string | null = 'human-key', id = 'TEST-001', approvalToken: string | null = operatorSecret) => {
+  const req = request('POST', token ?? undefined, body);
+  if (approvalToken) req.headers.set('x-clawtask-approval-token', approvalToken);
+  return decideRoute(req, { params: Promise.resolve({ id, requestId }) });
+};
 const proposedId = async () => (await (await post()).json()).data.id as string;
 const queueSnapshot = () => ['tasks', 'task_dispatches', 'task_sessions', 'comments', 'activity'].map(table =>
   db.prepare('SELECT * FROM ' + table).all());
@@ -194,4 +200,22 @@ test('a plain approval-like comment does not decide an immutable request', async
   const listed = await GET(request('GET', 'human-key'), props());
   assert.equal((await listed.json()).data[0].decision, undefined);
   assert.equal((await decide(id, { decision: 'rejected' })).status, 201);
+});
+
+test('the UI bootstrap credential alone cannot decide; missing or unsafe operator configuration fails closed', async () => {
+  const id = await proposedId();
+  const { GET: bootstrap } = await import('../src/app/api/v1/auth/token/route');
+  const boot = await (await bootstrap()).json();
+  assert.equal(boot.data.token, 'human-key');
+  assert.doesNotMatch(JSON.stringify(boot), new RegExp(operatorSecret));
+  const body = { decision: 'approved' };
+  assert.equal((await decide(id, body, boot.data.token, 'TEST-001', null)).status, 403);
+  assert.equal((await decide(id, body, boot.data.token, 'TEST-001', boot.data.token)).status, 403);
+  delete process.env.CLAWTASK_APPROVAL_TOKEN;
+  assert.equal((await decide(id, body)).status, 503);
+  process.env.CLAWTASK_APPROVAL_TOKEN = 'shared-human-token-that-is-long-enough';
+  process.env.CLAWTASK_UI_TOKEN = process.env.CLAWTASK_APPROVAL_TOKEN;
+  assert.equal((await decide(id, body, process.env.CLAWTASK_UI_TOKEN, 'TEST-001', process.env.CLAWTASK_APPROVAL_TOKEN)).status, 503);
+  const listed = await GET(request('GET', process.env.CLAWTASK_UI_TOKEN), props());
+  assert.equal((await listed.json()).data[0].decision, undefined);
 });

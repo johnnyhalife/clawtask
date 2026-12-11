@@ -13,13 +13,15 @@ interface RequestView {
   decision?: ApprovalDecision;
 }
 
-async function approvalFetch(url: string, signal: AbortSignal, decision?: ApprovalChoice) {
+async function approvalFetch(url: string, signal: AbortSignal, selection?: { choice: ApprovalChoice; operatorToken: string }) {
   const token = await getToken();
   const res = await fetch(url, {
     signal,
     cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + token, ...(decision ? { 'Content-Type': 'application/json' } : {}) },
-    ...(decision ? { method: 'POST', body: JSON.stringify({ decision }) } : {}),
+    headers: { Authorization: 'Bearer ' + token, ...(selection ? {
+      'Content-Type': 'application/json', 'X-ClawTask-Approval-Token': selection.operatorToken,
+    } : {}) },
+    ...(selection ? { method: 'POST', body: JSON.stringify({ decision: selection.choice }) } : {}),
   });
   const payload = await res.json();
   if (!res.ok || !payload.ok) throw new Error(payload.error?.message || 'Request failed');
@@ -37,8 +39,9 @@ export function TaskApprovalRequests({ taskId }: { taskId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = useRef<AbortController | null>(null);
+  const operatorInput = useRef<HTMLInputElement>(null);
 
-  const perform = useCallback(async (selection?: { id: string; choice: ApprovalChoice }) => {
+  const perform = useCallback(async (selection?: { id: string; choice: ApprovalChoice; operatorToken: string }) => {
     if (active.current && !active.current.signal.aborted) return;
     const attempt = new AbortController();
     active.current = attempt;
@@ -47,7 +50,7 @@ export function TaskApprovalRequests({ taskId }: { taskId: string }) {
     setError('');
     try {
       if (selection) {
-        const receipt: ApprovalDecision = await approvalFetch(url + '/' + encodeURIComponent(selection.id) + '/decision', attempt.signal, selection.choice);
+        const receipt: ApprovalDecision = await approvalFetch(url + '/' + encodeURIComponent(selection.id) + '/decision', attempt.signal, selection);
         if (attempt.signal.aborted) return;
         if (receipt?.requestId !== selection.id || receipt.decision !== selection.choice || !receipt.actorId || !receipt.createdAt) {
           throw new Error('Unexpected decision receipt');
@@ -95,12 +98,25 @@ export function TaskApprovalRequests({ taskId }: { taskId: string }) {
         </dl>
         {item.decision ? <p role="status">{item.decision.decision === 'approved' ? 'Approval recorded' : 'Rejection recorded'}</p>
           : !item.decisionAvailable ? <p>No longer eligible for a decision.</p>
-          : !error && (draft?.id === item.id ? <div className="flex flex-wrap gap-2">
-            <button type="button" className={control} disabled={busy} onClick={() => void perform(draft)}>
-              {draft.choice === 'approved' ? 'Confirm approval' : 'Confirm rejection'}
-            </button>
-            <button type="button" className={control} disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
-          </div> : <div className="flex flex-wrap gap-2">
+          : !error && (draft?.id === item.id ? <form className="space-y-2" onSubmit={event => {
+            event.preventDefault();
+            const input = operatorInput.current;
+            if (!input?.value) return;
+            const token = input.value;
+            input.value = '';
+            void perform({ ...draft, operatorToken: token });
+          }}>
+            <label className="block">Operator approval token
+              <input ref={operatorInput} type="password" required autoComplete="off" disabled={busy}
+                className="block w-full max-w-sm rounded border border-[var(--color-base-300)] bg-transparent p-2" />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className={control} disabled={busy}>
+                {draft.choice === 'approved' ? 'Confirm approval' : 'Confirm rejection'}
+              </button>
+              <button type="button" className={control} disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
+            </div>
+          </form> : <div className="flex flex-wrap gap-2">
             <button type="button" className={control} disabled={busy || !!draft} onClick={() => setDraft({ id: item.id, choice: 'approved' })}>Approve</button>
             <button type="button" className={control} disabled={busy || !!draft} onClick={() => setDraft({ id: item.id, choice: 'rejected' })}>Reject</button>
           </div>)}
