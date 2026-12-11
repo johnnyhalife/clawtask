@@ -6,6 +6,7 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { TaskRuntimeSettings } from '@/components/task/TaskRuntimeSettings';
+import { TaskApprovalRequests } from '@/components/task/TaskApprovalRequests';
 import { Task, Comment, Activity } from '@/types';
 import { useApi, apiPatch, apiPost } from '@/hooks/useApi';
 import { RequestState } from '@/components/ui/RequestState';
@@ -662,6 +663,8 @@ export function IssuePageClient() {
           )}
         </div>
 
+        {task && <div className="px-4 py-3"><TaskApprovalRequests key={task.id} taskId={task.id} /></div>}
+
         {/* Tabs */}
         <div className="flex items-center px-4 flex-shrink-0" style={{ borderBottom: '1px solid var(--color-base-200)' }}>
           {(['chat', 'activity'] as const).map(tab => (
@@ -864,6 +867,8 @@ export function IssuePageClient() {
               </>
             )}
           </div>
+
+          {task && <div className="px-8 py-3"><TaskApprovalRequests key={task.id} taskId={task.id} /></div>}
 
           {/* Tabs + action buttons */}
           <div className="flex items-center px-8 flex-shrink-0" style={{ borderBottom: '1px solid var(--color-base-200)' }}>
