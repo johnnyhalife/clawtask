@@ -54,6 +54,61 @@ test('describe retries with agentId only for a legacy Gateway contract',async()=
 
 test('wait timeout keeps ownership, stable key, and uses three bounded waits',async()=>{const f=fake();await f.control.pump(f.conn);assert.equal(f.conn.currentTaskId,'t');assert.equal(f.conn.currentRunId,row().id);assert.equal(row().state,'recovery');assert.equal(sends(f).length,1);assert.equal(f.calls.filter(c=>c.method==='agent.wait').length,3);assert.equal(sends(f)[0].params.idempotencyKey,row().id);});
 test('long run completes after timeout without duplicate dispatch',async()=>{const f=fake();let waits=0;f.setHandler((m,p)=>{if(m==='agent.wait' && ++waits===2){status('t','done');return {runId:p.runId,status:'ok',endedAt:123};}});await f.control.pump(f.conn);assert.equal(sends(f).length,1);assert.equal(row().state,'completed');assert.equal(f.conn.currentTaskId,null);assert.equal(patches(f).length,1);});
+test('a valid wait is durably recorded with the exact dispatch identity before releasing the owner',async()=>{
+ const f=fake();
+ f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'error',startedAt:100,endedAt:123,error:'private output'} : undefined);
+ await f.control.pump(f.conn);
+ const saved=row();
+ assert.equal(saved.state,'outcome_required');
+ assert.equal(db.prepare("SELECT status FROM tasks WHERE id='t'").pluck().get(),'in_progress');
+ db.close();db=new Database(path.join(root,'test.db'));
+ const observation=db.prepare('SELECT * FROM task_run_end_observations').get() as Record<string,unknown>;
+ assert.deepEqual(observation,{
+  dispatchId:saved.id,runId:saved.id,agentId:'a',sessionKey:saved.sessionKey,sessionId:'session-'+saved.sessionKey,
+  sessionRevision:null,status:'error',startedAt:100,endedAt:123,observedAt:observation.observedAt,
+ });
+ assert.ok(observation.observedAt);
+ await f.create().pump(f.conn);
+ assert.equal(sends(f).length,1);
+ assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),1);
+});
+
+test('incomplete, pending or malformed waits do not record evidence or release the slot',async()=>{
+ const f=fake();task('next');await f.control.pump(f.conn);
+ const replies=[{endedAt:Infinity},{endedAt:0},{pendingError:true},{yielded:'unknown'},{startedAt:124},{status:'timeout'}];
+ for(const reply of replies){
+  db.prepare('UPDATE task_dispatches SET attempts=0 WHERE taskId=?').run('t');
+  f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123,...reply} : undefined);
+  await f.create().pump(f.conn);
+  assert.equal(row().state,'recovery',JSON.stringify(reply));
+  assert.equal(sends(f).length,1);
+ }
+ assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),0);
+});
+
+test('failure to durably record wait evidence retains the run and cannot start the next task',async()=>{
+ const f=fake();task('next');await f.control.pump(f.conn);
+ const saved=row();
+ f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123} : undefined);
+ db.exec("CREATE TRIGGER reject_observation BEFORE INSERT ON task_run_end_observations BEGIN SELECT RAISE(ABORT,'synthetic crash'); END");
+ await f.create().pump(f.conn);
+ assert.equal(row().state,'recovery');assert.equal(row().id,saved.id);assert.equal(f.conn.currentRunId,saved.id);
+ assert.equal(row().errorCode,'wait_observation_store_failed');
+ assert.equal(sends(f).length,1);
+ assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),0);
+});
+
+test('a legacy dispatch without its bound session cannot record a terminal observation',async()=>{
+ const f=fake();await f.control.pump(f.conn);const saved=row();
+ db.prepare('DELETE FROM task_sessions WHERE taskId=?').run('t');
+ task('next');
+ f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123} : undefined);
+ await f.create().pump(f.conn);
+ assert.equal(row().id,saved.id);assert.equal(row().state,'recovery');assert.equal(row().errorCode,'terminal_identity_unverified');
+ assert.equal(sends(f).length,1);
+ assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),0);
+});
+
 test('terminal run without task outcome is reported and not repeated',async()=>{const f=fake();f.setHandler((m,p)=>m==='agent.wait'?{runId:p.runId,status:'ok',endedAt:123}:undefined);await f.control.pump(f.conn);await f.control.pump(f.conn);assert.equal(row().state,'outcome_required');assert.equal(row().errorCode,'terminal_without_task_outcome');assert.equal(sends(f).length,1);});
 test('busy agent retains two ordered followups on another task',async()=>{const f=fake();await f.control.pump(f.conn);task('other','done');follow('c1','other');follow('c2','other');await f.control.pump(f.conn);assert.equal(f.conn.currentTaskId,'t');assert.equal(sends(f).length,1);assert.deepEqual((db.prepare("SELECT commentId FROM task_dispatches WHERE state='pending' ORDER BY seq").all() as any[]).map(r=>r.commentId),['c1','c2']);});
 test('followups share completion path, retain FIFO order, and release locks',async()=>{status('t','done');follow('c1');follow('c2');const f=fake();f.setHandler((m,p)=>{if(m==='agent.wait'){status('t','done');return {runId:p.runId,status:'ok',endedAt:123};}});await f.control.pump(f.conn);assert.deepEqual(sends(f).map(c=>c.params.message),['c1','c2']);assert.equal(f.conn.currentTaskId,null);assert.equal((db.prepare("SELECT count(*) n FROM task_dispatches WHERE state='completed'").get() as any).n,2);assert.equal(patches(f).length,1);});

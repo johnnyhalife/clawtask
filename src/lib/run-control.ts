@@ -14,6 +14,21 @@ interface Transport {
 type Request = (conn: any, method: string, params: any, timeout?: number) => Promise<any>;
 const OWNED = "state IN ('submitting','running','recovery')";
 
+type WaitObservation = { status: 'ok' | 'error'; startedAt: number | null; endedAt: number };
+function timestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function observedRunEnd(result: any, runId: string | null): WaitObservation | null {
+  if (!runId || result?.runId !== runId || (result.status !== 'ok' && result.status !== 'error')
+    || (result.yielded !== undefined && result.yielded !== false)
+    || (result.pendingError !== undefined && result.pendingError !== false)
+    || !timestamp(result.endedAt)) return null;
+  const startedAt = result.startedAt;
+  if (startedAt !== undefined && (!timestamp(startedAt) || startedAt > result.endedAt)) return null;
+  return { status: result.status, startedAt: startedAt ?? null, endedAt: result.endedAt };
+}
+
 /** One local owner per agent, one serialized lifecycle operation per task. */
 export class RunControl {
   private pumps = new Set<string>();
@@ -233,6 +248,29 @@ export class RunControl {
     this.db.prepare("UPDATE task_dispatches SET state='recovery',errorCode=? WHERE id=? AND runId=? AND "+OWNED).run(code,row.id,row.runId);
     this.log('ownership_retained',row,code);
   }
+  private commitWaitObservation(row: Dispatch, observation: WaitObservation) {
+    return this.db.transaction(() => {
+      const owner = this.owner(row.agentId);
+      const session = this.session(row.taskId);
+      if (owner?.id !== row.id || owner.runId !== row.runId || owner.sessionKey !== row.sessionKey
+        || session?.agentId !== row.agentId || session.sessionKey !== row.sessionKey
+        || !session.sessionId?.trim() || session.creationPending) return null;
+      const task = this.db.prepare('SELECT status FROM tasks WHERE id=?').get(row.taskId) as {status: string} | undefined;
+      if (!task) return null;
+      const outcome = ['done','blocked','archived'].includes(task.status);
+      const state = outcome ? 'completed' : 'outcome_required';
+      const changed = this.db.prepare('UPDATE task_dispatches SET state=?,errorCode=? WHERE id=? AND runId=? AND '+OWNED)
+        .run(state,outcome ? null : 'terminal_without_task_outcome',row.id,row.runId).changes;
+      if (changed !== 1) return null;
+      this.db.prepare(
+        'INSERT INTO task_run_end_observations (dispatchId,runId,agentId,sessionKey,sessionId,sessionRevision,status,startedAt,endedAt) '
+        + 'VALUES (?,?,?,?,?,?,?,?,?)',
+      ).run(row.id,row.runId,row.agentId,row.sessionKey,session.sessionId,owner.runtimeSessionRevision ?? null,
+        observation.status,observation.startedAt,observation.endedAt);
+      return { state, task };
+    }).immediate();
+  }
+
   private async wait(conn: Transport, row: Dispatch) {
     if (row.attempts>=6) {this.retain(row,'recovery_required');return false;}
     for (let attempt=0;attempt<Math.min(3,6-row.attempts) && this.available(conn);attempt++) {
@@ -241,14 +279,16 @@ export class RunControl {
         const result=await this.request(conn,'agent.wait',{runId:row.runId ?? row.id,timeoutMs:300000},360000);
         this.log('wait',row);
         if (!this.available(conn) || this.owner(conn.agentId)?.id!==row.id || conn.currentRunId!==row.runId) return false;
-        // timeout can mean observation timeout OR terminal timeout: both retain ownership.
-        if (result?.runId!==row.runId || !['ok','error'].includes(result?.status) || result.yielded===true || typeof result.endedAt!=='number') continue;
-        const task=this.db.prepare('SELECT status FROM tasks WHERE id=?').get(row.taskId) as any;
-        const outcome=task && ['done','blocked','archived'].includes(task.status);
-        this.db.prepare('UPDATE task_dispatches SET state=?,errorCode=? WHERE id=? AND runId=? AND '+OWNED).run(outcome?'completed':'outcome_required',outcome?null:'terminal_without_task_outcome',row.id,row.runId);
-        this.log(outcome?'completed':'outcome_required',row);
+        // Timeout can be an observation or run timeout: neither releases ownership here.
+        const observation=observedRunEnd(result,row.runId);
+        if (!observation) continue;
+        let released;
+        try { released=this.commitWaitObservation(row,observation); }
+        catch { this.retain(row,'wait_observation_store_failed');return false; }
+        if (!released) { this.retain(row,'terminal_identity_unverified');return false; }
+        this.log(released.state,row);
         conn.currentTaskId=null;conn.currentRunId=null;
-        if (task?.status==='done') { this.statusChanged({...task,id:row.taskId});await this.cleanup(conn,row.taskId); }
+        if (released.task.status==='done') { this.statusChanged({...released.task,id:row.taskId});await this.cleanup(conn,row.taskId); }
         return true;
       } catch { this.retain(row,'wait_or_transport_failed');return false; }
     }
