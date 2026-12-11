@@ -122,7 +122,8 @@ All responses follow the envelope:
 | `POST` | `/api/v1/tasks/:id/reconcile-dispatch` | Human-only [reconciliation of an exhausted done-task dispatch](docs/gateway-session-lifecycle.md#reconcile-an-exhausted-owner-after-a-verified-journal-event) with verified Gateway journal evidence |
 | `POST` | `/api/v1/tasks/:id/resume-approved` | Human-only [resume of an approved comment](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) or [archive-fenced handoff to a successor](docs/gateway-session-lifecycle.md#hand-off-an-approval-after-retiring-the-original-session) |
 | `GET/POST` | `/api/v1/tasks/:id/comments` | List or post comments |
-| `GET/POST` | `/api/v1/tasks/:id/approval-requests` | [Read or record a checkpoint proposal](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals); does not approve or resume |
+| `GET/POST` | `/api/v1/tasks/:id/approval-requests` | [Read checkpoint proposals and decisions, or record a proposal](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals) |
+| `POST` | `/api/v1/tasks/:id/approval-requests/:requestId/decision` | [Record a human approval or rejection](docs/gateway-session-lifecycle.md#recording-a-human-decision); does not resume work |
 | `GET` | `/api/v1/tasks/:id/activity` | Activity log |
 
 ### Agents
@@ -179,7 +180,7 @@ See [DECISIONS.md](./DECISIONS.md) for the full record of architectural and impl
 
 ## Database upgrade
 
-Startup adds `task_dispatches` for durable work admission and run ownership, `task_sessions` for original Gateway identity and cleanup state, `task_approval_requests` for immutable checkpoint proposals, and `task_run_end_observations` for exact run ends received by the adapter. Existing tasks, comments, and activity are unchanged. No separate migration command is required. Startup does not scan and archive historical done tasks.
+Startup adds `task_dispatches` for durable work admission and run ownership, `task_sessions` for original Gateway identity and cleanup state, `task_approval_requests` for immutable checkpoint proposals, `task_run_end_observations` for exact run ends received by the adapter, and `task_approval_decisions` for human decision receipts. Existing tasks, comments, and activity are unchanged. No separate migration command is required. Startup does not scan and archive historical done tasks.
 
 ## Manual production verification
 
