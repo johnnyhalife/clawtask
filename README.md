@@ -123,7 +123,7 @@ All responses follow the envelope:
 | `POST` | `/api/v1/tasks/:id/resume-approved` | Human-only [resume of an approved comment](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) or [archive-fenced handoff to a successor](docs/gateway-session-lifecycle.md#hand-off-an-approval-after-retiring-the-original-session) |
 | `GET/POST` | `/api/v1/tasks/:id/comments` | List or post comments |
 | `GET/POST` | `/api/v1/tasks/:id/approval-requests` | [Read checkpoint proposals and decisions, or record a proposal](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals) |
-| `POST` | `/api/v1/tasks/:id/approval-requests/:requestId/decision` | [Record a human approval or rejection](docs/gateway-session-lifecycle.md#recording-a-human-decision); does not resume work |
+| `POST` | `/api/v1/tasks/:id/approval-requests/:requestId/decision` | [Record approval or rejection](docs/gateway-session-lifecycle.md#recording-a-human-decision) with a separate operator token; does not resume work |
 | `GET` | `/api/v1/tasks/:id/activity` | Activity log |
 
 ### Agents

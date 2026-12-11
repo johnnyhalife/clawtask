@@ -25,6 +25,7 @@ test('displays exact scope and commit; an ambiguous response requires readback b
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer synthetic');
     if (url === base) return response([{ ...proposal, decisionAvailable: !receipt, decision: receipt }]);
     assert.equal(url, base + '/request-1/decision');
+    assert.equal(new Headers(init?.headers).get('x-clawtask-approval-token'), 'operator-fixture');
     calls.push(JSON.parse(String(init?.body)));
     receipt = { requestId: proposal.id, actorId: 'human', decision: 'approved', createdAt: '2026-12-11T00:00:00.000Z' };
     throw new Error('Connection lost');
@@ -36,8 +37,11 @@ test('displays exact scope and commit; an ambiguous response requires readback b
   assert.ok(q().getByText(commit));
   fireEvent.click(q().getByRole('button', { name: 'Approve' }));
   assert.deepEqual(calls, []);
+  assert.equal(q().getByLabelText('Operator approval token').getAttribute('type'), 'password');
+  fireEvent.change(q().getByLabelText('Operator approval token'), { target: { value: 'operator-fixture' } });
   fireEvent.click(q().getByRole('button', { name: 'Confirm approval' }));
   await q().findByRole('alert');
+  assert.ok(!Object.values(localStorage).includes('operator-fixture'));
   assert.deepEqual(calls, [{ decision: 'approved' }]);
   assert.equal(q().queryByText('Approval recorded'), null);
   assert.equal(q().queryByRole('button', { name: 'Confirm approval' }), null);
@@ -52,12 +56,15 @@ test('shows unavailable proposals as read-only and records rejection for only th
     if (url === '/api/v1/auth/token') return response({ token: 'synthetic' });
     if (url === base) return response([{ ...proposal, id: 'old', action: 'Old work', decisionAvailable: false }, proposal]);
     assert.equal(url, base + '/request-1/decision');
+    assert.equal(new Headers(init?.headers).get('x-clawtask-approval-token'), 'operator-fixture');
     calls.push(JSON.parse(String(init?.body)));
     return response({ requestId: 'request-1', actorId: 'human', decision: 'rejected', createdAt: '2026-12-11T00:00:00Z' });
   };
   open();
   await q().findByText('No longer eligible for a decision.');
   fireEvent.click(q().getByRole('button', { name: 'Reject' }));
+  assert.equal(q().getByLabelText('Operator approval token').getAttribute('type'), 'password');
+  fireEvent.change(q().getByLabelText('Operator approval token'), { target: { value: 'operator-fixture' } });
   fireEvent.click(q().getByRole('button', { name: 'Confirm rejection' }));
   await q().findByText('Rejection recorded');
   assert.deepEqual(calls, [{ decision: 'rejected' }]);
