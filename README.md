@@ -153,6 +153,7 @@ All responses follow the envelope:
 ## Known Issues
 
 - **Uncertain runs pause**: Timeout or unknown acceptance retains ownership. Bounded gateway observations can expire; recovery needs operator verification, not automatic resubmission. See dispatch/sessionCleanup in task API responses.
+- **Resume an approved comment**: The [human-only recovery endpoint](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) can resume the original task only when the Gateway confirms that exact run ended and the original session is idle. If the receipt is missing, verified archival can instead hand off to a separate staged task; it never reopens the original.
 - **Run ends without a task outcome**: Work pauses for review. Inspect dispatch and sessionCleanup fields. Cancel or a status change does not prove a gateway run ended and does not clear retained ownership.
 - **Probe status not live**: Agent probe status is only updated when you click Probe in Settings. It does not automatically reflect WS disconnections.
 
