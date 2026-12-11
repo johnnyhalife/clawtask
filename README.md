@@ -120,7 +120,8 @@ All responses follow the envelope:
 | `POST` | `/api/v1/tasks/:id/assign` | Assign task |
 | `POST` | `/api/v1/tasks/:id/cancel` | Cancel in-progress task |
 | `GET/POST` | `/api/v1/tasks/:id/comments` | List or post comments |
-| `GET/POST` | `/api/v1/tasks/:id/approval-requests` | [Read or record a checkpoint proposal](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals); does not approve or resume |
+| `GET/POST` | `/api/v1/tasks/:id/approval-requests` | [Read checkpoint proposals and decisions, or record a proposal](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals) |
+| `POST` | `/api/v1/tasks/:id/approval-requests/:requestId/decision` | [Record a human approval or rejection](docs/gateway-session-lifecycle.md#recording-a-human-decision); does not resume work |
 | `GET` | `/api/v1/tasks/:id/activity` | Activity log |
 
 ### Agents
@@ -175,7 +176,7 @@ See [DECISIONS.md](./DECISIONS.md) for the full record of architectural and impl
 
 ## Database upgrade
 
-Startup adds task_dispatches for durable work admission and run ownership, task_sessions for original gateway identity and cleanup state, and task_approval_requests for immutable checkpoint proposals. Existing tasks, comments, and activity are unchanged. No separate migration command is required. Startup does not scan and archive historical done tasks.
+Startup adds task_dispatches for durable work admission and run ownership, task_sessions for original gateway identity and cleanup state, task_approval_requests for immutable checkpoint proposals, and task_approval_decisions for their human decision receipts. Existing tasks, comments, and activity are unchanged. No separate migration command is required. Startup does not scan and archive historical done tasks.
 
 ## Manual production verification
 

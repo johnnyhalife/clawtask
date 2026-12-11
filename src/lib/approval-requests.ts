@@ -98,9 +98,75 @@ export function recordApprovalProposal(db: Database.Database, taskId: string, ag
   }).immediate();
 }
 
+export type ApprovalChoice = 'approved' | 'rejected';
+export interface ApprovalDecision {
+  requestId: string;
+  actorId: string;
+  decision: ApprovalChoice;
+  createdAt: string;
+}
+
+export function parseApprovalDecision(value: unknown): ApprovalChoice | null {
+  const input = object(value);
+  if (!input || Object.keys(input).length !== 1) return null;
+  return input.decision === 'approved' || input.decision === 'rejected' ? input.decision : null;
+}
+
+// An exact match against the local ledger is necessary, but does not prove that
+// the Gateway session or the proposed Git commit still exists.
+const eligibility = `EXISTS (
+  SELECT 1 FROM tasks t JOIN task_dispatches d ON d.taskId=t.id
+  JOIN task_sessions s ON s.taskId=t.id
+  WHERE t.id=r.taskId AND t.assigneeType='agent' AND t.assigneeId=r.agentId
+    AND t.status IN ('todo', 'in_progress', 'blocked')
+    AND d.id=r.dispatchId AND d.agentId=r.agentId AND d.runId=r.runId
+    AND d.sessionKey=r.sessionKey AND d.runtimeSessionRevision=r.sessionRevision
+    AND d.state IN ('running','recovery','completed','outcome_required')
+    AND s.agentId=r.agentId AND s.sessionKey=r.sessionKey AND s.sessionId=r.sessionId
+    AND s.creationPending=0 AND s.cleanupPending=0
+    AND NOT EXISTS (SELECT 1 FROM task_dispatches later WHERE later.taskId=t.id AND later.seq>d.seq)
+)`;
+
+type DecisionResult = { kind: 'created' | 'existing'; receipt: ApprovalDecision }
+  | { kind: 'not_found' | 'conflict' };
+
+export function recordApprovalDecision(
+  db: Database.Database, taskId: string, requestId: string, actorId: string, decision: ApprovalChoice,
+): DecisionResult {
+  return db.transaction((): DecisionResult => {
+    const binding = db.prepare(`SELECT ${eligibility} AS eligible
+      FROM task_approval_requests r WHERE r.taskId=? AND r.id=?`).get(taskId, requestId) as { eligible: number } | undefined;
+    if (!binding) return { kind: 'not_found' };
+    const existing = db.prepare('SELECT * FROM task_approval_decisions WHERE requestId=?').get(requestId) as ApprovalDecision | undefined;
+    if (existing) {
+      return existing.actorId === actorId && existing.decision === decision
+        ? { kind: 'existing', receipt: existing } : { kind: 'conflict' };
+    }
+    if (!binding.eligible) return { kind: 'conflict' };
+    const receipt = db.prepare('INSERT INTO task_approval_decisions(requestId, actorId, decision) VALUES (?, ?, ?) RETURNING *')
+      .get(requestId, actorId, decision) as ApprovalDecision;
+    return { kind: 'created', receipt };
+  }).immediate();
+}
+
+type ListedRequest = StoredRequest & {
+  eligible: number;
+  decisionChoice: ApprovalChoice | null;
+  decisionActorId: string | null;
+  decidedAt: string | null;
+};
+
 export function listApprovalProposals(db: Database.Database, taskId: string, agentId?: string) {
-  const rows = agentId === undefined
-    ? db.prepare('SELECT * FROM task_approval_requests WHERE taskId=? ORDER BY createdAt, id').all(taskId)
-    : db.prepare('SELECT * FROM task_approval_requests WHERE taskId=? AND agentId=? ORDER BY createdAt, id').all(taskId, agentId);
-  return (rows as StoredRequest[]).map(view);
+  const sql = `SELECT r.*, ${eligibility} AS eligible,
+    a.decision AS decisionChoice, a.actorId AS decisionActorId, a.createdAt AS decidedAt
+    FROM task_approval_requests r LEFT JOIN task_approval_decisions a ON a.requestId=r.id
+    WHERE r.taskId=?${agentId === undefined ? '' : ' AND r.agentId=?'} ORDER BY r.createdAt, r.id`;
+  const params = agentId === undefined ? [taskId] : [taskId, agentId];
+  return (db.prepare(sql).all(...params) as ListedRequest[]).map(({ eligible, decisionChoice, decisionActorId, decidedAt, ...row }) => ({
+    ...view(row),
+    decisionAvailable: Boolean(eligible && !decisionChoice),
+    ...(decisionChoice && decisionActorId && decidedAt
+      ? { decision: { requestId: row.id, actorId: decisionActorId, decision: decisionChoice, createdAt: decidedAt } }
+      : {}),
+  }));
 }

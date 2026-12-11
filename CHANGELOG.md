@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file.
 - Durable per-agent run ownership and FIFO human followups. Unknown acceptance, timeout and connection loss retain work instead of repeating it.
 - Done task sessions archive only after terminal run observation and idle gateway checks. Followups restore the same session before dispatch. Task responses expose dispatch and cleanup recovery state.
 - An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal; humans can inspect it via the approval requests API. Recording a proposal does not approve work, change task status, or release execution ownership.
+- Humans can record one immutable approval or rejection of an exact checkpoint from the issue page or API. The decision survives restart, is not inferred from comments, and does not resume work or change queue ownership.
 
 ### Database
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.

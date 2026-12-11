@@ -165,3 +165,11 @@ CREATE TABLE IF NOT EXISTS task_approval_requests (
   createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_approval_requests_task ON task_approval_requests(taskId, createdAt);
+
+-- A human decision is evidence, never permission to resume an unverified run.
+CREATE TABLE IF NOT EXISTS task_approval_decisions (
+  requestId TEXT PRIMARY KEY NOT NULL REFERENCES task_approval_requests(id) ON DELETE CASCADE,
+  actorId TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+  createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import { NextRequest } from 'next/server';
+import { POST as decideRoute } from '../src/app/api/v1/tasks/[id]/approval-requests/[requestId]/decision/route';
 import { GET, POST } from '../src/app/api/v1/tasks/[id]/approval-requests/route';
 
 const schema = fs.readFileSync('src/db/schema.sql', 'utf8');
@@ -68,7 +69,7 @@ test('owning agent records an immutable proposal; restart does not grant approva
   globalThis.__clawtask_db = db;
   const listed = await GET(request('GET','human-key'),props());
   assert.equal(listed.status,200);
-  assert.deepEqual((await listed.json()).data,[created]);
+  assert.deepEqual((await listed.json()).data, [{ ...created, decisionAvailable: true }]);
   assert.equal(db.prepare('SELECT count(*) FROM task_dispatches').pluck().get(),1);
   assert.equal(db.prepare('SELECT state FROM task_dispatches').pluck().get(),'running');
   assert.equal(db.prepare("SELECT status FROM tasks WHERE id='task'").pluck().get(),'in_progress');
@@ -115,4 +116,82 @@ test('malformed input cannot persist a request or supply its own decision or ide
     assert.equal((await post(body)).status,400,JSON.stringify(body));
   }
   assert.equal(db.prepare('SELECT count(*) FROM task_approval_requests').pluck().get(),0);
+});
+
+const decide = (requestId: string, body: unknown, token: string | null = 'human-key', id = 'TEST-001') =>
+  decideRoute(request('POST', token ?? undefined, body), { params: Promise.resolve({ id, requestId }) });
+const proposedId = async () => (await (await post()).json()).data.id as string;
+const queueSnapshot = () => ['tasks', 'task_dispatches', 'task_sessions', 'comments', 'activity'].map(table =>
+  db.prepare('SELECT * FROM ' + table).all());
+
+test('human approval records one durable receipt; no queue, task, or session effects', async () => {
+  const id = await proposedId();
+  const original = queueSnapshot();
+  const results = await Promise.all([decide(id, { decision: 'approved' }), decide(id, { decision: 'approved' })]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 201]);
+  const [first, second] = await Promise.all(results.map(r => r.json()));
+  assert.deepEqual(first, second);
+  assert.equal(first.data.requestId, id);
+  assert.equal(first.data.actorId, 'human');
+  assert.equal(first.data.decision, 'approved');
+  assert.ok(first.data.createdAt);
+  assert.equal((await decide(id, { decision: 'rejected' })).status, 409);
+  db.close();
+  db = new Database(databaseFile);
+  globalThis.__clawtask_db = db;
+  const list = await GET(request('GET', 'human-key'), props());
+  assert.deepEqual((await list.json()).data[0].decision, first.data);
+  assert.deepEqual(queueSnapshot(), original);
+});
+
+test('a rejected request cannot later be approved, even after the run closes', async () => {
+  const id = await proposedId();
+  db.exec("UPDATE task_dispatches SET state='outcome_required'; UPDATE tasks SET status='blocked' WHERE id='task'");
+  const first = await decide(id, { decision: 'rejected' });
+  assert.equal(first.status, 201);
+  assert.equal((await first.json()).data.decision, 'rejected');
+  db.exec("UPDATE tasks SET status='done' WHERE id='task'");
+  assert.equal((await decide(id, { decision: 'rejected' })).status, 200);
+  assert.equal((await decide(id, { decision: 'approved' })).status, 409);
+});
+
+test('decision auth, request identity and strict input', async () => {
+  const id = await proposedId();
+  const body = { decision: 'approved' };
+  assert.equal((await decide(id, body, null)).status, 401);
+  for (const token of ['owner-key', 'other-key', 'external-key']) assert.equal((await decide(id, body, token)).status, 403);
+  for (const bad of [null, {}, { decision: 'yes' }, { ...body, actorId: 'human' }, { ...body, commit: '2'.repeat(40) }]) {
+    assert.equal((await decide(id, bad)).status, 400);
+  }
+  assert.equal((await decide(id, body, 'human-key', 'TEST-002')).status, 404);
+  assert.equal((await decide('absent', body)).status, 404);
+});
+
+test('undecided requests fail closed if local bindings drift or a newer dispatch exists', async () => {
+  const id = await proposedId();
+  const body = { decision: 'approved' };
+  for (const [change, restore] of [
+    ["UPDATE task_sessions SET sessionId='replacement'", "UPDATE task_sessions SET sessionId='session-1'"],
+    ["UPDATE task_sessions SET cleanupPending=1", "UPDATE task_sessions SET cleanupPending=0"],
+    ["UPDATE task_dispatches SET runtimeSessionRevision='revision-2'", "UPDATE task_dispatches SET runtimeSessionRevision='revision-1'"],
+    ["UPDATE task_dispatches SET runId='wrong'", "UPDATE task_dispatches SET runId='run-1'"],
+    ["UPDATE tasks SET assigneeId='other' WHERE id='task'", "UPDATE tasks SET assigneeId='owner' WHERE id='task'"],
+    ["UPDATE tasks SET status='done' WHERE id='task'", "UPDATE tasks SET status='in_progress' WHERE id='task'"],
+  ]) {
+    db.exec(change);
+    assert.equal((await decide(id, body)).status, 409, change);
+    db.exec(restore);
+  }
+  db.exec("INSERT INTO task_dispatches(id,taskId,agentId,sessionKey,state) VALUES ('new','task','owner','agent:one:clawtask:task','pending')");
+  assert.equal((await decide(id, body)).status, 409);
+  const listed = await GET(request('GET', 'human-key'), props());
+  assert.equal((await listed.json()).data[0].decision, undefined);
+});
+
+test('a plain approval-like comment does not decide an immutable request', async () => {
+  const id = await proposedId();
+  db.prepare("INSERT INTO comments(id,taskId,authorId,authorType,content) VALUES ('comment','task','human','human',?)").run('Approved ' + id);
+  const listed = await GET(request('GET', 'human-key'), props());
+  assert.equal((await listed.json()).data[0].decision, undefined);
+  assert.equal((await decide(id, { decision: 'rejected' })).status, 201);
 });
