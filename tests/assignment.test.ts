@@ -79,7 +79,9 @@ for(const route of ['assign','patch'])test(route+' cannot replace another agent 
 });
 test('new assignment waits behind another task owner, then uses its saved dispatch',async()=>{
  db.prepare("INSERT INTO tasks(id,issueId,title,status,assigneeId,assigneeType) VALUES('other','OTHER-001','Other','todo','a','agent')").run();
- dispatch('running','other','other-run');db.prepare("UPDATE tasks SET assigneeId=NULL,assigneeType=NULL WHERE id='t'").run();
+ dispatch('running','other','other-run');
+ db.prepare("INSERT INTO task_sessions(taskId,agentId,sessionKey,sessionId) VALUES('other','a','agent:test:clawtask:other','original-session')").run();
+ db.prepare("UPDATE tasks SET assigneeId=NULL,assigneeType=NULL WHERE id='t'").run();
  await assign(req('POST',{assigneeId:'a',assigneeType:'agent'}),props());
  const pending=db.prepare("SELECT * FROM task_dispatches WHERE state='pending'").get() as any;assert.ok(pending);
  let finish=false;const calls:any[]=[];const conn:any={agentId:'a',openclawAgentId:'test',currentTaskId:'other',currentRunId:'other-run'};

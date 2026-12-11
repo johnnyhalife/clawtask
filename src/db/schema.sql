@@ -137,6 +137,19 @@ CREATE TABLE IF NOT EXISTS task_dispatches (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_owner ON task_dispatches(agentId)
   WHERE state IN ('submitting','running','recovery');
+-- Local observations already received from agent.wait. Not Gateway receipts.
+CREATE TABLE IF NOT EXISTS task_run_end_observations (
+  dispatchId TEXT PRIMARY KEY REFERENCES task_dispatches(id) ON DELETE CASCADE,
+  runId TEXT NOT NULL,
+  agentId TEXT NOT NULL,
+  sessionKey TEXT NOT NULL,
+  sessionId TEXT NOT NULL,
+  sessionRevision TEXT,
+  status TEXT NOT NULL CHECK (status IN ('ok','error')),
+  startedAt INTEGER,
+  endedAt INTEGER NOT NULL CHECK (endedAt > 0),
+  observedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 CREATE TABLE IF NOT EXISTS task_sessions (
   taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
   agentId TEXT NOT NULL,

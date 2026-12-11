@@ -155,6 +155,7 @@ All responses follow the envelope:
 - **Uncertain runs pause**: Timeout or unknown acceptance retains ownership. Bounded gateway observations can expire; recovery needs operator verification, not automatic resubmission. See dispatch/sessionCleanup in task API responses.
 - **Run ends without a task outcome**: Work pauses for review. Inspect dispatch and sessionCleanup fields. Cancel or a status change does not prove a gateway run ended and does not clear retained ownership.
 - **Probe status not live**: Agent probe status is only updated when you click Probe in Settings. It does not automatically reflect WS disconnections.
+- **Local wait observations**: The adapter records a [validated run end](docs/gateway-session-lifecycle.md#durable-local-wait-observations) atomically with slot release. This does not recover a result the Gateway never delivered.
 
 ---
 

@@ -24,6 +24,14 @@ Inspected installed dist files:
 - server-maintenance-23cHNzIq.mjs:268–295; server-constants-BH_EolwD.mjs:10–11 (retention)
 
 
+## Durable local wait observations
+
+An exact, non-yielded agent.wait result with status ok/error and valid timestamps is saved in task_run_end_observations in the same transaction as ownership release. The record binds the dispatch, run, agent and the saved session, including the dispatch's lifecycle revision when present. It stores no prompt, reply, raw error, or token. It records what this adapter received, not a new Gateway receipt or independent proof that a lost response was terminal. Open tasks with no task outcome remain open, with dispatch outcome_required as before.
+
+Malformed, pending, yielded and timeout results retain ownership. An `agent.wait` result with `stopReason: "restart"` also retains ownership, even with terminal-looking status and timestamps: the Gateway may have retained an obligation to resume the interrupted work. The adapter reports terminal_identity_unverified if it cannot bind the saved task/agent/session, or wait_observation_store_failed if the transaction fails; review the precise run and local SQLite health. Do not insert evidence manually or replay an uncertain run. Existing wait budgets and operator procedures remain in effect. Startup adds the observation table without backfilling historical records; an older app ignores it on downgrade, and normal drain/backup rules still apply.
+
+Source check, OpenClaw 2026.12.5: agent-wait-CJt5_V7G.mjs can consult a restored completion projection only under specific conditions; session-row-projection-DIdWwUDR.mjs binds it to the saved last run and a matching transcript key. This is not a per-run historical ledger and is not sufficient when the exact run is no longer the last one. A durable Gateway-side lookup or replay with exact run/session identity and no-resume evidence is still needed for CWT-863. [OpenClaw PR #145117](https://github.com/openclaw/openclaw/pull/145117) is an upstream candidate, not a supported contract: verify its shipped version, exact identity, retention and no-resume semantics before using it for release or continuation. This is a source observation, not a live restart verification.
+
 ## Activity evidence compatibility
 
 Status-only support was rechecked against OpenClaw 2026.10.3 on 2026-10-16 (installed distribution source, not a live Gateway experiment):
