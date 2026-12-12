@@ -197,4 +197,8 @@ Local evidence and limits: docs/plans/session-lifecycle.md.
 
 Task and subtask model/thinking defaults remain independently nullable and dynamic. Runtime preparation qualifies every plain YYYY.M.P release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), and requires actual matching nonempty lifecycle revisions plus supported effective thinking on exact full describe readback. .3/.4, releases below .5, prerelease/custom labels, revisionless legacy sessions and missing proof remain pending with no agent submission; version alone is not sufficient. No Gateway upgrade or global-default change is performed. See [task runtime contract and limits](docs/task-runtime.md) and [qualified-release audit, rollout and legacy holds](docs/runtime-gateway-rollout.md).
 
-After `npm run build`, `npm run test:browser` runs both upstream Playwright scroll specs and the standalone desktop/mobile runtime harness in sequence with failure propagation. Both use synthetic API/SSE and isolated temporary HOME; they do not prove real Gateway/provider acceptance.
+After `npm run build`, `npm run test:browser` runs the Playwright scroll, chip-dropdown, and shared-SSE specs, then the standalone desktop/mobile runtime harness. The harnesses use isolated temporary home directories and do not prove real Gateway/provider acceptance.
+
+### Issue property menus
+
+Status and priority chip dropdowns use viewport-bounded overlays so mobile metadata scrolling cannot clip choices. See [behavior and regression checks](docs/issue-chip-dropdown.md).
