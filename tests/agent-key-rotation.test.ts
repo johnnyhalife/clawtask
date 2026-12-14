@@ -178,7 +178,7 @@ for (const mode of ['journal','resume','handoff'] as const) {
         assert.equal((await post({dispatchId:'missing',evidence:{...evidence,event:'not a terminal event'}})).status,400);
       }
       assert.equal(snapshot(),beforeCommit);
-      assert.deepEqual(events,[]);
+      assert.equal(events.length,0);
       assert.equal(rpc.mock.callCount(),0);
       connections.set('a',conn);
       const response=await post();
