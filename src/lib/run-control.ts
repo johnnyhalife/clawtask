@@ -268,7 +268,7 @@ export class RunControl {
       this.db.prepare(
         'INSERT INTO task_run_end_observations (dispatchId,runId,agentId,sessionKey,sessionId,sessionRevision,status,startedAt,endedAt) '
         + 'VALUES (?,?,?,?,?,?,?,?,?)',
-      ).run(row.id,row.runId,row.agentId,row.sessionKey,session.sessionId,owner.runtimeSessionRevision ?? null,
+      ).run(row.id,row.runId,row.agentId,row.sessionKey,session.sessionId,owner.runtimeSessionRevision?.trim() ? owner.runtimeSessionRevision : null,
         observation.status,observation.startedAt,observation.endedAt);
       return { state, task };
     }).immediate();

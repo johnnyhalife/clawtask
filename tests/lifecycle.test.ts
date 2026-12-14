@@ -73,6 +73,22 @@ test('a valid wait is durably recorded with the exact dispatch identity before r
  assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),1);
 });
 
+for (const [label, revision, expected] of [
+ ['nonblank', 'revision-7', 'revision-7'],
+ ['nonblank with surrounding whitespace', ' revision-7 ', ' revision-7 '],
+ ['empty', '', null],
+ ['whitespace-only', ' \t\n', null],
+] as const) test('wait records the saved session revision: '+label,async()=>{
+ const f=fake();await f.control.pump(f.conn);
+ const saved=row();
+ db.prepare('UPDATE task_dispatches SET runtimeSessionRevision=? WHERE id=?').run(revision,saved.id);
+ f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123} : undefined);
+ await f.create().pump(f.conn);
+ assert.equal(row().state,'outcome_required');
+ assert.deepEqual(db.prepare('SELECT sessionRevision FROM task_run_end_observations WHERE dispatchId=?').get(saved.id),
+  {sessionRevision:expected});
+});
+
 for (const start of [{}, {startedAt:null}, {startedAt:123}]) test('wait records an optional or valid start '+JSON.stringify(start),async()=>{
  const f=fake();
  f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123,...start} : undefined);
