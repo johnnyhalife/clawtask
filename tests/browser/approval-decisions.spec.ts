@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [1440, 390]) {
   test('review and record the exact checkpoint on a ' + width + 'px issue page', async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
-    const task = { id: 'fixture', issueId: 'TEST-901', title: 'Checkpoint browser fixture', status: 'blocked', priority: 'medium',
+    const task = { id: 'fixture', issueId: 'TEST-901', title: 'Checkpoint browser fixture', status: 'in_progress', priority: 'medium',
       assigneeType: 'agent', assigneeId: 'agent', tags: [], subtasks: [], createdAt: '2026-12-11', updatedAt: '2026-12-11' };
     const proposal = { id: 'checkpoint-1', action: 'Continue reviewed work', scope: 'Only the exact reviewed commit',
       checkpoint: { ref: 'refs/heads/fix/' + 'long'.repeat(24), commit: 'c'.repeat(64) } };

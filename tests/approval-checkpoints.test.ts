@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 import { NextRequest } from 'next/server';
 import { POST as decideRoute } from '../src/app/api/v1/tasks/[id]/approval-requests/[requestId]/decision/route';
 import { GET, POST } from '../src/app/api/v1/tasks/[id]/approval-requests/route';
+import { POST as statusRoute } from '../src/app/api/v1/tasks/[id]/status/route';
 import { addSseWriter } from '../src/lib/sse';
 
 const schema = fs.readFileSync('src/db/schema.sql', 'utf8');
@@ -48,10 +49,12 @@ beforeEach(() => {
   process.env.CLAWTASK_UI_TOKEN = 'human-key';
   process.env.CLAWTASK_APPROVAL_TOKEN = operatorSecret;
   globalThis.__clawtask_db = db;
+  globalThis.__clawtask_adapter = { notifyTaskState: async () => {} } as unknown as NonNullable<typeof globalThis.__clawtask_adapter>;
 });
 
 afterEach(() => {
   globalThis.__clawtask_db = undefined;
+  globalThis.__clawtask_adapter = undefined;
   delete process.env.CLAWTASK_UI_TOKEN;
   delete process.env.CLAWTASK_APPROVAL_TOKEN;
   db.close();
@@ -136,11 +139,13 @@ test('after reassignment the new assignee sees only their own request and humans
   const { data: second } = await current.json();
   const assigned = await get('other-key');
   assert.equal(assigned.status,200);
-  assert.deepEqual((await assigned.json()).data,[second]);
+  assert.deepEqual((await assigned.json()).data,[{ ...second, decisionAvailable: true }]);
   assert.equal((await get('owner-key')).status,403);
   const human = await get('human-key');
   assert.equal(human.status,200);
-  assert.deepEqual(new Set((await human.json()).data),new Set([first,second]));
+  assert.deepEqual(new Set((await human.json()).data),new Set([
+    { ...first, decisionAvailable: false }, { ...second, decisionAvailable: true },
+  ]));
 });
 
 test('requires the authorized actor and the exact task, dispatch, and run', async () => {
@@ -210,13 +215,48 @@ test('human approval records one durable receipt; no queue, task, or session eff
 
 test('a rejected request cannot later be approved, even after the run closes', async () => {
   const id = await proposedId();
-  db.exec("UPDATE task_dispatches SET state='outcome_required'; UPDATE tasks SET status='blocked' WHERE id='task'");
+  db.exec("UPDATE task_dispatches SET state='outcome_required'");
   const first = await decide(id, { decision: 'rejected' });
   assert.equal(first.status, 201);
   assert.equal((await first.json()).data.decision, 'rejected');
   db.exec("UPDATE tasks SET status='done' WHERE id='task'");
   assert.equal((await decide(id, { decision: 'rejected' })).status, 200);
   assert.equal((await decide(id, { decision: 'approved' })).status, 409);
+});
+
+test('the real blocked transition removes assignment and prevents a first decision', async () => {
+  const id = await proposedId();
+  const response = await statusRoute(request('POST', 'human-key', { status: 'blocked' }), props());
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.equal(data.status, 'blocked');
+  assert.equal(data.assigneeId, null);
+  assert.equal(data.assigneeType, null);
+  assert.equal((await (await get('human-key')).json()).data[0].decisionAvailable, false);
+  assert.equal((await decide(id, { decision: 'approved' })).status, 409);
+});
+
+test('a reopened task can accept its exact decision while archive cleanup is pending', async () => {
+  const id = await proposedId();
+  db.exec("UPDATE tasks SET status='done' WHERE id='task'; UPDATE task_sessions SET cleanupPending=1");
+  const response = await statusRoute(request('POST', 'human-key', { status: 'in_progress' }), props());
+  assert.equal(response.status, 200);
+  assert.equal(db.prepare('SELECT cleanupPending FROM task_sessions').pluck().get(), 1);
+  assert.equal((await (await get('human-key')).json()).data[0].decisionAvailable, true);
+  assert.equal((await decide(id, { decision: 'approved' })).status, 201);
+});
+
+test('an approval secret matching an agent or external key disables POST and the UI affordance', async () => {
+  const id = await proposedId();
+  const body = { decision: 'approved' };
+  for (const table of ['agents', 'external_systems']) {
+    db.prepare(`UPDATE ${table} SET apiKeyHash=? WHERE id=?`).run(tokenHash(operatorSecret), table === 'agents' ? 'owner' : 'external');
+    assert.equal((await decide(id, body)).status, 503, table);
+    assert.equal((await (await get('human-key')).json()).data[0].decisionAvailable, false, table);
+    db.prepare(`UPDATE ${table} SET apiKeyHash=? WHERE id=?`).run(tokenHash('restored-test-key'), table === 'agents' ? 'owner' : 'external');
+    assert.equal((await (await get('human-key')).json()).data[0].decisionAvailable, true, table);
+  }
+  assert.equal((await decide(id, body)).status, 201);
 });
 
 test('decision auth, request identity and strict input', async () => {
@@ -236,7 +276,7 @@ test('undecided requests fail closed if local bindings drift or a newer dispatch
   const body = { decision: 'approved' };
   for (const [change, restore] of [
     ["UPDATE task_sessions SET sessionId='replacement'", "UPDATE task_sessions SET sessionId='session-1'"],
-    ["UPDATE task_sessions SET cleanupPending=1", "UPDATE task_sessions SET cleanupPending=0"],
+    ["UPDATE task_sessions SET creationPending=1", "UPDATE task_sessions SET creationPending=0"],
     ["UPDATE task_dispatches SET runtimeSessionRevision='revision-2'", "UPDATE task_dispatches SET runtimeSessionRevision='revision-1'"],
     ["UPDATE task_dispatches SET runId='wrong'", "UPDATE task_dispatches SET runId='run-1'"],
     ["UPDATE tasks SET assigneeId='other' WHERE id='task'", "UPDATE tasks SET assigneeId='owner' WHERE id='task'"],
@@ -271,6 +311,7 @@ test('the UI bootstrap credential alone cannot decide; missing or unsafe operato
   assert.equal((await decide(id, body, boot.data.token, 'TEST-001', boot.data.token)).status, 403);
   delete process.env.CLAWTASK_APPROVAL_TOKEN;
   assert.equal((await decide(id, body)).status, 503);
+  assert.equal((await (await get('human-key')).json()).data[0].decisionAvailable, false);
   process.env.CLAWTASK_APPROVAL_TOKEN = 'shared-human-token-that-is-long-enough';
   process.env.CLAWTASK_UI_TOKEN = process.env.CLAWTASK_APPROVAL_TOKEN;
   assert.equal((await decide(id, body, process.env.CLAWTASK_UI_TOKEN, 'TEST-001', process.env.CLAWTASK_APPROVAL_TOKEN)).status, 503);

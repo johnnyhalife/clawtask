@@ -24,7 +24,7 @@ The September 10 blocked-task fix remains unchanged in meaning and now applies t
 
 ## 2026-10-09 — Additive schema and operator-owned release
 
-Startup creates `task_dispatches`, `task_sessions`, `task_approval_requests`, and `task_run_end_observations` without altering historical task/comment/activity records. These tables persist recovery state, checkpoint proposals, and exact terminal waits received by the adapter; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
+Startup creates `task_dispatches`, `task_sessions`, `task_approval_requests`, `task_run_end_observations`, and `task_approval_decisions` without altering historical task/comment/activity records. These tables persist recovery state, checkpoint proposals, exact terminal waits received by the adapter, and human decision receipts; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
 
 Johnny owns the main push and deployment, then triggers harmless production tasks manually. The live test includes blocked → done → archived: blocked is an unfinished task, even when its run has ended. See README.md for the checklist. Local testing is not proof of Node 20 CI or the production container.
 
@@ -53,6 +53,12 @@ An exact replay by the original actor can read the committed audit without a liv
 Startup adds task_approval_requests without changing historical rows. First creation requires the current assigned agent, an open task, and an exact running dispatch/run joined to its saved agent and session key. The session must have a bound ID and no pending creation. A missing or blank lifecycle revision on a legacy dispatch fails closed; do not synthesize a revision. Pending or failed archival can outlive reopening an unarchived session, so cleanup state is not an admission check. The archive path still requires a done task, no pending or owned work, and an idle session.
 
 The table allows one immutable proposal per dispatch. An identical retry by the still-assigned agent returns the original proposal even after the run ends; changing its run, action, scope, or checkpoint conflicts. Only first creation writes approval_proposed activity, in the same transaction, with only the request ID in its metadata. Retries and rejected requests write nothing. The activity event is published after commit. A proposal does not approve work, end a run, advance the queue, or release an agent slot. See [the API and lifecycle contract](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals).
+
+## 2026-12-14 — Checkpoint decisions use a separate operator secret
+
+The normal UI bootstrap credential identifies ClawTask’s single configured human actor but is not independent proof of operator intent. Decisions additionally require a server-configured operator secret distinct from the UI token and all agent/external API keys. This is one operator authorization boundary, not per-user identity. Invalid configuration disables both the write endpoint and the decision controls.
+
+`task_approval_decisions` is the authoritative audit record: one immutable receipt per request with the human actor, exact choice, and timestamp. No duplicate activity row or event is emitted; the issue panel reads the receipt directly. Recording a decision does not release ownership, advance the queue, or authorize a continuation in this release.
 
 ## Technology Choices
 

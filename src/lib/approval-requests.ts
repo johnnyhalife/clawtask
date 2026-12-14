@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { insertActivity, publishActivity } from './activity';
+import { configuredApprovalToken } from './approval-token';
 
 interface Checkpoint {
   kind: 'git';
@@ -125,12 +126,12 @@ const eligibility = `EXISTS (
   SELECT 1 FROM tasks t JOIN task_dispatches d ON d.taskId=t.id
   JOIN task_sessions s ON s.taskId=t.id
   WHERE t.id=r.taskId AND t.assigneeType='agent' AND t.assigneeId=r.agentId
-    AND t.status IN ('todo', 'in_progress', 'blocked')
+    AND t.status IN ('todo', 'in_progress')
     AND d.id=r.dispatchId AND d.agentId=r.agentId AND d.runId=r.runId
     AND d.sessionKey=r.sessionKey AND d.runtimeSessionRevision=r.sessionRevision
     AND d.state IN ('running','recovery','completed','outcome_required')
     AND s.agentId=r.agentId AND s.sessionKey=r.sessionKey AND s.sessionId=r.sessionId
-    AND s.creationPending=0 AND s.cleanupPending=0
+    AND s.creationPending=0
     AND NOT EXISTS (SELECT 1 FROM task_dispatches later WHERE later.taskId=t.id AND later.seq>d.seq)
 )`;
 
@@ -169,9 +170,11 @@ export function listApprovalProposals(db: Database.Database, taskId: string, age
     FROM task_approval_requests r LEFT JOIN task_approval_decisions a ON a.requestId=r.id
     WHERE r.taskId=?${agentId === undefined ? '' : ' AND r.agentId=?'} ORDER BY r.createdAt, r.id`;
   const params = agentId === undefined ? [taskId] : [taskId, agentId];
-  return (db.prepare(sql).all(...params) as ListedRequest[]).map(({ eligible, decisionChoice, decisionActorId, decidedAt, ...row }) => ({
+  const rows = db.prepare(sql).all(...params) as ListedRequest[];
+  const configured = rows.some(row => row.eligible && !row.decisionChoice) && Boolean(configuredApprovalToken(db));
+  return rows.map(({ eligible, decisionChoice, decisionActorId, decidedAt, ...row }) => ({
     ...view(row),
-    decisionAvailable: Boolean(eligible && !decisionChoice),
+    decisionAvailable: Boolean(configured && eligible && !decisionChoice),
     ...(decisionChoice && decisionActorId && decidedAt
       ? { decision: { requestId: row.id, actorId: decisionActorId, decision: decisionChoice, createdAt: decidedAt } }
       : {}),
