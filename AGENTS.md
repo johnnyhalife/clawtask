@@ -23,7 +23,7 @@ Run npm test, npm run typecheck, npm run build, and git diff --check. Tests must
 
 ## Schema and recovery
 
-Startup adds `task_dispatches`, `task_sessions`, and `task_run_end_observations` with `CREATE TABLE IF NOT EXISTS`. It does not delete historical records. See docs/gateway-session-lifecycle.md for observation budgets, identity constraints, and manual recovery boundaries.
+Startup adds `task_dispatches`, `task_sessions`, `task_approval_requests`, and `task_run_end_observations` with `CREATE TABLE IF NOT EXISTS`. It does not delete historical records. See docs/gateway-session-lifecycle.md for observation budgets, identity constraints, proposal admission, and manual recovery boundaries.
 
 ## Release ownership
 
