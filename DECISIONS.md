@@ -40,6 +40,14 @@ Before no-execution initial creation, persist an unresolved creation intent. Bin
 
 Keep existing run/lifecycle authentication intact. Runtime preference mutations use a bounded separate connection signing/requesting only operator.write and validating the granted non-admin scope. An admin model patch can persist configured defaults under modelSelectionScope=agent/global; a config pre-read is not an atomic safeguard. The narrow transport neither pairs/upgrades nor falls back to admin. Unsupported or unverifiable metadata retains pending work. See [contract, semantics and limits](docs/task-runtime.md).
 
+## 2026-12-14 — Operator recovery releases ownership without replaying the original run
+
+Three paths have distinct evidence requirements. Journal reconciliation releases an exhausted dispatch for a done task only on the operator's exact run-end attestation and a same-connection read of the original archived, explicitly idle session. In-place approval resume requires an exact final, non-yielded `agent.wait` receipt and verification of the original unarchived, explicitly idle session. Neither path retries the old run or declares a business outcome.
+
+When the receipt is gone, a separate successor can take over only after the original session is manually archived and verified with the audited Gateway **2026.12.5** archive fence; the version pin is exact, not a minimum. The handoff commits original retirement and successor admission together. Both approval paths require all older pending human comment IDs in `skipCommentIds` (cap: 100); those dispatches become `operator_skipped_for_approval` without deleting comments. In-place approval keeps its FIFO position and provenance independently of preparation errors.
+
+An exact replay by the original actor can read the committed audit without a live connection. A replay does not submit, wake the queue, or broadcast. New recovery requires the original live connection and commits before emitting `task.updated` (both tasks for handoff). See [the operator contracts and examples](docs/gateway-session-lifecycle.md#reconcile-an-exhausted-owner-after-a-verified-journal-event).
+
 ## Technology Choices
 
 ### SQLite via better-sqlite3

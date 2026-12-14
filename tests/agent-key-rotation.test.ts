@@ -15,6 +15,9 @@ import { POST as postComment } from '../src/app/api/v1/tasks/[id]/comments/route
 import { POST as postStatus } from '../src/app/api/v1/tasks/[id]/status/route';
 import { addSseWriter } from '../src/lib/sse';
 import { RunControl } from '../src/lib/run-control';
+import { AdapterService } from '../src/lib/adapter';
+import { POST as reconcile } from '../src/app/api/v1/tasks/[id]/reconcile-dispatch/route';
+import { POST as resume } from '../src/app/api/v1/tasks/[id]/resume-approved/route';
 
 let db: Database.Database, root: string;
 const oldKey = 'synthetic-old-agent-key';
@@ -64,6 +67,170 @@ function assertNoSecret(body: unknown, ...keys: string[]) {
   for(const key of keys) assert.ok(!text.includes(key));
   assert.ok(!text.includes('apiKeyHash'));
 }
+
+test('dispatch reconciliation requires a human and delegates only the exact dispatch and run',async()=>{
+  const {POST: reconcile}=await import('../src/app/api/v1/tasks/[id]/reconcile-dispatch/route');
+  const calls: unknown[]=[];
+  globalThis.__clawtask_adapter={reconcileDispatch:async(input:unknown)=>{calls.push(input);return 'reconciled';}} as any;
+  db.prepare('INSERT INTO external_systems(id,name,apiKeyHash) VALUES(?,?,?)').run('e','Synthetic',bcrypt.hashSync('synthetic-external',4));
+  const evidence={runId:'saved',endedAt:'2026-01-01T00:00:00.000Z',event:'run saved ended with stopReason=stop'};
+  const request=(token:string|null, body:unknown={dispatchId:'dispatch',evidence})=>new NextRequest('http://localhost/api',{
+    method:'POST',headers: token ? {Authorization:'Bearer '+token} : {},body:JSON.stringify(body),
+  });
+  for (const [token, code] of [[null,401],[oldKey,403],['synthetic-external',403]] as const) {
+    assert.equal((await reconcile(request(token),props('TEST-001'))).status,code);
+  }
+  assert.equal((await reconcile(request(humanKey,{dispatchId:'dispatch'}),props('TEST-001'))).status,400);
+  assert.equal((await reconcile(request(humanKey),props('missing'))).status,404);
+  assert.equal(calls.length,0);
+  assert.equal((await reconcile(request(humanKey),props('TEST-001'))).status,200);
+  assert.deepEqual(calls,[{taskId:'t',actorId:'h',dispatchId:'dispatch',evidence}]);
+});
+
+test('approval recovery endpoint is human-only and never accepts a caller-supplied terminal receipt', async()=>{
+  const {POST: resume}=await import('../src/app/api/v1/tasks/[id]/resume-approved/route');
+  const calls: unknown[]=[];
+  let result='run_unverified';
+  globalThis.__clawtask_adapter={resumeApproved:async(input:unknown)=>{calls.push(input);return result;}} as any;
+  db.prepare('INSERT INTO external_systems(id,name,apiKeyHash) VALUES(?,?,?)').run('e','Synthetic',bcrypt.hashSync('synthetic-external',4));
+  const ids={dispatchId:'saved',runId:'saved',approvalCommentId:'approval',skipCommentIds:['old']};
+  const request=(token:string|null,body:unknown=ids)=>new NextRequest('http://localhost/api',{
+    method:'POST',headers:token ? {Authorization:'Bearer '+token} : {},body:JSON.stringify(body),
+  });
+  const task=props('TEST-001');
+  for (const [token,code] of [[null,401],[oldKey,403],['synthetic-external',403]] as const) {
+    assert.equal((await resume(request(token),task)).status,code);
+  }
+  for (const body of [{...ids,skipCommentIds:['old','old']},{...ids,skipCommentIds:['approval']},
+      {...ids,evidence:{status:'ok'}},{...ids,skipCommentIds:undefined},
+      {...ids,skipCommentIds:Array.from({length:101},(_,i)=>'old-'+i)}]) {
+    assert.equal((await resume(request(humanKey,body),task)).status,400);
+  }
+  assert.equal((await resume(request(humanKey),props('missing'))).status,404);
+  assert.equal(calls.length,0);
+  const rejected=await resume(request(humanKey),task);
+  assert.equal(rejected.status,409);
+  assert.equal((await rejected.json()).error.code,'RUN_UNVERIFIED');
+  assert.deepEqual(calls,[{taskId:'t',actorId:'h',...ids}]);
+  result='reconciled';
+  assert.equal((await resume(request(humanKey),task)).status,200);
+  assert.equal((await resume(request(humanKey,{...ids,successorTaskId:'TEST-001'}),task)).status,400);
+  assert.equal((await resume(request(humanKey,{...ids,successorTaskId:'missing'}),task)).status,404);
+  db.prepare("INSERT INTO tasks(id,issueId,title,status) VALUES('successor','TEST-002','Continuation','todo')").run();
+  const handoff=await resume(request(humanKey,{...ids,successorTaskId:'TEST-002'}),task);
+  assert.equal(handoff.status,200);
+  assert.equal((await handoff.json()).data.successorTaskId,'successor');
+  assert.deepEqual(calls.at(-1),{taskId:'t',actorId:'h',...ids,successorTaskId:'successor'});
+});
+
+function recoveryFixture(mode: 'journal' | 'resume' | 'handoff') {
+  const archived=mode!=='resume';
+  dispatch('recovery');
+  db.prepare("UPDATE task_dispatches SET errorCode='recovery_required',attempts=6,createdAt='2026-01-01T00:00:00.000Z'").run();
+  db.prepare('UPDATE tasks SET status=? WHERE id=?').run(mode==='journal'?'done':'in_progress','t');
+  const key='agent:test:clawtask:t';
+  db.prepare('INSERT INTO task_sessions(taskId,agentId,sessionKey,sessionId) VALUES(?,?,?,?)').run('t','a',key,'s');
+  const endedAt='2026-01-02T00:00:00.000Z';
+  const evidence={runId:'d',endedAt,event:'run d ended with stopReason=stop'};
+  const approval={dispatchId:'d',runId:'d',approvalCommentId:'approved-comment',skipCommentIds:['skipped'],
+    ...(mode==='handoff'?{successorTaskId:'successor'}:{})};
+  if(mode!=='journal') {
+    for(const [id,content] of [['skipped','old input'],['approved-comment','approved']]) {
+      db.prepare("INSERT INTO comments(id,taskId,authorId,authorType,content) VALUES(?,'t','h','human',?)").run(id,content);
+      admitFollowup(db,db.prepare("SELECT * FROM tasks WHERE id='t'").get(),{id,content});
+    }
+    db.prepare("INSERT INTO tasks(id,issueId,title,status) VALUES('successor','TEST-002','Continuation','todo'),('other','TEST-003','Alternative','todo')").run();
+  }
+  // Run the real recovery methods without loading a developer device key or opening a socket.
+  const adapter=Object.assign(Object.create(AdapterService.prototype),{connections:new Map()}) as AdapterService;
+  globalThis.__clawtask_adapter=adapter;
+  const conn={agentId:'a',openclawAgentId:'test',currentTaskId:'t',currentRunId:'d',handshakeDone:true,
+    ws:{readyState:1},generation:1,gatewayVersion:'2026.12.5'};
+  const connections=(adapter as any).connections as Map<string, unknown>;
+  connections.set('a',conn);
+  const rpc=mock.method(adapter as any,'sendReq',async(_conn:unknown,method:string)=>{
+    if(method==='agent.wait') return {runId:'d',status:'ok',endedAt:Date.parse(endedAt)};
+    assert.equal(method,'sessions.describe');
+    return {session:{key,sessionId:'s',archived,activeRunIds:[],hasActiveRun:false,archiveReason:'manual',
+      archivedAt:Date.parse(endedAt),lifecycleRevision:'archive-rev'}};
+  });
+  const wake=mock.method(adapter as any,'processNextTask',async()=>{});
+  const body=mode==='journal'?{dispatchId:'d',evidence}:approval;
+  const request=(payload:unknown=body)=>new NextRequest('http://localhost/api',{
+    method:'POST',headers:{Authorization:'Bearer '+humanKey},body:JSON.stringify(payload),
+  });
+  const post=(payload:unknown=body)=>(mode==='journal'?reconcile:resume)(request(payload),props('TEST-001'));
+  return {post,body,evidence,approval,adapter,conn,connections,rpc,wake};
+}
+
+for (const mode of ['journal','resume','handoff'] as const) {
+  test(mode+' recovery emits one update per changed task after commit and supports exact offline replay',async()=>{
+    const {post,evidence,approval,adapter,conn,connections,rpc,wake}=recoveryFixture(mode);
+    const events: any[]=[];
+    const unsubscribe=addSseWriter(event=>events.push({event,inTransaction:db.inTransaction,
+      owner:db.prepare("SELECT state FROM task_dispatches WHERE id='d'").pluck().get(),
+      audit:db.prepare("SELECT count(*) FROM activity WHERE taskId='t'").pluck().get()}));
+    try {
+      const beforeCommit=snapshot();
+      connections.clear();
+      assert.equal((await post()).status,503);
+      if (mode==='journal') {
+        assert.equal((await post({dispatchId:'missing',evidence:{...evidence,event:'not a terminal event'}})).status,400);
+      }
+      assert.equal(snapshot(),beforeCommit);
+      assert.equal(events.length,0);
+      assert.equal(rpc.mock.callCount(),0);
+      connections.set('a',conn);
+      const response=await post();
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).data.result,'reconciled');
+      const before=snapshot(), rpcCount=rpc.mock.callCount();
+      connections.clear();
+      const replay=await post();
+      assert.equal(replay.status,200);
+      assert.equal((await replay.json()).data.result,'already_reconciled');
+      if(mode==='journal') {
+        const wrong=await post({dispatchId:'d',evidence:{...evidence,endedAt:'2026-01-03T00:00:00.000Z'}});
+        assert.equal(wrong.status,409);
+        for(const changes of [{endedAt:'2025-12-31T00:00:00.000Z'},{event:'not a terminal event'}]) {
+          assert.equal((await post({dispatchId:'d',evidence:{...evidence,...changes}})).status,400);
+        }
+        assert.equal(await adapter.reconcileDispatch({taskId:'t',actorId:'other',dispatchId:'d',evidence}),'conflict');
+      } else {
+        for(const changes of [{skipCommentIds:[]},{approvalCommentId:'other-comment'},{successorTaskId:'other'}]) {
+          assert.equal((await post({...approval,...changes})).status,409);
+        }
+        assert.equal(await adapter.resumeApproved({taskId:'t',actorId:'other',...approval}),'conflict');
+      }
+      assert.equal(snapshot(),before);
+      assert.equal(rpc.mock.callCount(),rpcCount);
+      assert.equal(wake.mock.callCount(),1);
+      assert.equal(conn.currentRunId,null);
+      assert.deepEqual(events.map(({event,inTransaction,owner,audit})=>[event.type,event.data.id,inTransaction,owner,audit]),
+        (mode==='handoff'?['t','successor']:['t']).map(id=>['task.updated',id,false,'completed',1]));
+    } finally { unsubscribe(); }
+  });
+}
+
+test('successor admission maps only AssignmentConflict to 409 and rolls back all changes',async()=>{
+  const {post,conn,wake}=recoveryFixture('handoff');
+  const events: unknown[]=[]; const unsubscribe=addSseWriter(event=>events.push(event));
+  try {
+    db.exec(      "CREATE TRIGGER conflicting_admission AFTER UPDATE OF assigneeId ON tasks WHEN NEW.id='successor' BEGIN "+
+      "INSERT INTO task_dispatches(id,taskId,agentId,sessionKey,state) VALUES('conflict','successor','another-agent','another-session','pending'); END;");
+    const before=snapshot();
+    const response=await post();
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).error.code,'ASSIGNMENT_CONFLICT');
+    assert.equal(snapshot(),before);
+    db.exec("DROP TRIGGER conflicting_admission; CREATE TRIGGER fail_audit BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'unexpected audit error'); END;");
+    await assert.rejects(post(),/unexpected audit error/);
+    assert.equal(snapshot(),before);
+    assert.equal(conn.currentRunId,'d');
+    assert.equal(wake.mock.callCount(),0);
+    assert.deepEqual(events,[]);
+  } finally { unsubscribe(); }
+});
 
 test('human idle rotation revokes old key, authenticates replacement, hides detail/list and emits no activity/logs/events', async()=>{
   const log=mock.method(console,'info',()=>{});

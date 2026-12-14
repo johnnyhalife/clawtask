@@ -119,6 +119,8 @@ All responses follow the envelope:
 | `POST` | `/api/v1/tasks/:id/status` | Set task status |
 | `POST` | `/api/v1/tasks/:id/assign` | Assign task |
 | `POST` | `/api/v1/tasks/:id/cancel` | Cancel in-progress task |
+| `POST` | `/api/v1/tasks/:id/reconcile-dispatch` | Human-only [reconciliation of an exhausted done-task dispatch](docs/gateway-session-lifecycle.md#reconcile-an-exhausted-owner-after-a-verified-journal-event) with verified Gateway journal evidence |
+| `POST` | `/api/v1/tasks/:id/resume-approved` | Human-only [resume of an approved comment](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) or [archive-fenced handoff to a successor](docs/gateway-session-lifecycle.md#hand-off-an-approval-after-retiring-the-original-session) |
 | `GET/POST` | `/api/v1/tasks/:id/comments` | List or post comments |
 | `GET` | `/api/v1/tasks/:id/activity` | Activity log |
 
@@ -153,6 +155,7 @@ All responses follow the envelope:
 ## Known Issues
 
 - **Uncertain runs pause**: Timeout or unknown acceptance retains ownership. Bounded gateway observations can expire; recovery needs operator verification, not automatic resubmission. See dispatch/sessionCleanup in task API responses.
+- **Resume an approved comment**: The [human-only recovery endpoint](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) can resume the original task only when the Gateway confirms that exact run ended and the original session is idle. If the receipt is missing, verified archival can instead hand off to a separate staged task; it never reopens the original.
 - **Run ends without a task outcome**: Work pauses for review. Inspect dispatch and sessionCleanup fields. Cancel or a status change does not prove a gateway run ended and does not clear retained ownership.
 - **Probe status not live**: Agent probe status is only updated when you click Probe in Settings. It does not automatically reflect WS disconnections.
 - **Local wait observations**: The adapter records a [validated run end](docs/gateway-session-lifecycle.md#durable-local-wait-observations) atomically with slot release. This does not recover a result the Gateway never delivered.

@@ -11,6 +11,9 @@ All notable changes to this project are documented in this file.
 - The image build runs on the cluster BuildKit service instead of a BuildKit container on the host Docker daemon. The ARC runner no longer needs the host Docker socket. Docker Hub login, the push and the `latest` tag stay the same.
 
 ### Features
+- Authenticated human operators can resume an existing approved comment on an in-progress task after the Gateway verifies the exact exhausted run ended and the original session is idle. Recovery preserves comment history, audits explicitly skipped older messages, and never replays the old run.
+- If the run receipt is gone, operators can hand off the approved work to a separate staged task after verifying the original Gateway session remains manually archived. The retired task is not replayed or marked successful.
+- Authenticated human operators can reconcile an exhausted dispatch for a done task using verified run-end journal evidence and the original archived, idle session. The operation audits release of the old owner without replaying it or claiming success.
 - Tasks independently inherit agent model/thinking defaults, with optional persisted API and desktop/mobile overrides and explicit Default clearing. Runtime preparation verifies the exact session before dispatch using non-admin authority; unsupported settings retain pending work instead of submitting. See docs/task-runtime.md for Gateway requirements and active-run edit semantics.
 - Sidebar projects show issue counts matching active status, priority, assignee, search and tag filters, with live task-event refresh.
 - All Issues includes every status by default. Status selections are explicit, including Backlog and Archived. Issue detail has Previous/Next buttons and unmodified left/right arrow shortcuts in the same grouped order, using the saved grouping preference.
@@ -18,10 +21,12 @@ All notable changes to this project are documented in this file.
 - Done task sessions archive only after terminal run observation and idle gateway checks. Followups restore the same session before dispatch. Task responses expose dispatch and cleanup recovery state.
 
 ### Database
+- Additive `task_dispatches.operatorApproved` column (`INTEGER NOT NULL DEFAULT 0`, with startup migration of pending `operator_approved_followup` rows) and partial index `idx_dispatch_pending_task` preserve historical rows and per-task FIFO queue order.
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.
 - Startup adds `task_dispatches`, `task_sessions`, and `task_run_end_observations` with `CREATE TABLE IF NOT EXISTS`. Existing task, comment, and activity records remain unchanged.
 
 ### Bug fixes
+- Held approvals keep later comments in per-task order without delaying other tasks; preparation failures remain visible without clearing the approval guard. Operator recovery checks the original connection generation and explicit idle evidence, supports exact offline replay, and emits task updates only for new commits. Conflicting successor admission returns HTTP 409 and rolls back the handoff.
 - ClawTask atomically records the exact run end already observed by the adapter before it releases ownership. An omitted or null start timestamp is valid; malformed timestamps are not. A matching restart response retains the slot without another wait in that pump. Blank saved session revisions are stored as SQL `NULL`. Local observation cannot replace a missing Gateway receipt.
 - Issue status and priority chip menus escape mobile metadata-row clipping using viewport-bounded body portals. Horizontal metadata scrolling and the single issue content scroller remain unchanged.
 - The live-update endpoint releases its event subscription and heartbeat when a client disconnects. Event format and reconnect behavior are unchanged.
