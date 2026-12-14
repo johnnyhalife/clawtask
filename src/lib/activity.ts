@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
 import { broadcastSse } from './sse';
 
-export function logActivity(
+export function insertActivity(
   db: Database.Database,
   opts: {
     taskId?: string;
@@ -27,9 +27,17 @@ export function logActivity(
     JSON.stringify(opts.meta || {})
   );
 
-  const activity = db.prepare('SELECT * FROM activity WHERE id = ?').get(id);
-  broadcastSse({ type: 'activity.added', data: enrichActivity(db, activity as ActivityRow) });
+  return id;
+}
 
+export function publishActivity(db: Database.Database, id: string) {
+  const activity = db.prepare('SELECT * FROM activity WHERE id = ?').get(id) as ActivityRow;
+  broadcastSse({ type: 'activity.added', data: enrichActivity(db, activity) });
+}
+
+export function logActivity(db: Database.Database, opts: Parameters<typeof insertActivity>[1]) {
+  const id = insertActivity(db, opts);
+  publishActivity(db, id);
   return id;
 }
 
