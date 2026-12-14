@@ -24,7 +24,7 @@ The September 10 blocked-task fix remains unchanged in meaning and now applies t
 
 ## 2026-10-09 — Additive schema and operator-owned release
 
-Startup creates task_dispatches and task_sessions without altering historical task/comment/activity records. These tables persist recovery state; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
+Startup creates `task_dispatches`, `task_sessions`, `task_approval_requests`, and `task_run_end_observations` without altering historical task/comment/activity records. These tables persist recovery state, checkpoint proposals, and exact terminal waits received by the adapter; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
 
 Johnny owns the main push and deployment, then triggers harmless production tasks manually. The live test includes blocked → done → archived: blocked is an unfinished task, even when its run has ended. See README.md for the checklist. Local testing is not proof of Node 20 CI or the production container.
 

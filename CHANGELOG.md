@@ -24,10 +24,11 @@ All notable changes to this project are documented in this file.
 ### Database
 - Additive `task_dispatches.operatorApproved` column (`INTEGER NOT NULL DEFAULT 0`, with startup migration of pending `operator_approved_followup` rows) and partial index `idx_dispatch_pending_task` preserve historical rows and per-task FIFO queue order.
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.
-- Startup adds task_dispatches, task_sessions, and task_approval_requests with CREATE TABLE IF NOT EXISTS. Existing task, comment, and activity records remain unchanged.
+- Startup adds `task_dispatches`, `task_sessions`, `task_approval_requests`, and `task_run_end_observations` with `CREATE TABLE IF NOT EXISTS`. Existing task, comment, and activity records remain unchanged.
 
 ### Bug fixes
 - Held approvals keep later comments in per-task order without delaying other tasks; preparation failures remain visible without clearing the approval guard. Operator recovery checks the original connection generation and explicit idle evidence, supports exact offline replay, and emits task updates only for new commits. Conflicting successor admission returns HTTP 409 and rolls back the handoff.
+- ClawTask atomically records the exact run end already observed by the adapter before it releases ownership. An omitted or null start timestamp is valid; malformed timestamps are not. A matching restart response retains the slot without another wait in that pump. Blank saved session revisions are stored as SQL `NULL`. Local observation cannot replace a missing Gateway receipt.
 - Issue status and priority chip menus escape mobile metadata-row clipping using viewport-bounded body portals. Horizontal metadata scrolling and the single issue content scroller remain unchanged.
 - The live-update endpoint releases its event subscription and heartbeat when a client disconnects. Event format and reconnect behavior are unchanged.
 - Runtime preparation qualifies every plain YYYY.M.P OpenClaw release at or above 2026.10.5 (audited at .5, .8 and 2026.11.1), so Gateway updates no longer stop dispatches. Releases below .5 and prerelease/custom labels remain pending with no agent submission.
