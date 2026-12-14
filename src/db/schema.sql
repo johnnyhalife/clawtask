@@ -131,12 +131,14 @@ CREATE TABLE IF NOT EXISTS task_dispatches (
   state TEXT NOT NULL CHECK(state IN ('pending','submitting','running','recovery','completed','outcome_required')),
   runtimeSettings TEXT,
   runtimeSessionRevision TEXT,
+  operatorApproved INTEGER NOT NULL DEFAULT 0 CHECK(operatorApproved IN (0,1)),
   attempts INTEGER NOT NULL DEFAULT 0,
   errorCode TEXT,
   createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_owner ON task_dispatches(agentId)
   WHERE state IN ('submitting','running','recovery');
+CREATE INDEX IF NOT EXISTS idx_dispatch_pending_task ON task_dispatches(taskId,seq) WHERE state='pending';
 CREATE TABLE IF NOT EXISTS task_sessions (
   taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
   agentId TEXT NOT NULL,

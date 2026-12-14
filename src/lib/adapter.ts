@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDb } from '@/db/db';
 import { v4 as uuidv4 } from 'uuid';
-import { RunControl } from './run-control';
+import { RunControl, type ApprovalRecoveryInput, type ConnectionLookup, type DispatchRecoveryInput } from './run-control';
 import { prepareTaskRuntime, type CreationHandoff } from './runtime-control';
 import { verifyRuntimeContract } from './runtime-contract';
 import type { TaskRuntime } from './task-runtime';
@@ -166,6 +166,7 @@ interface AgentConnection {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   pending: Map<string, PendingRequest>;
   handshakeDone: boolean;
+  gatewayVersion?: string;
   challengeNonce: string | null;
   challengeTs: number | null;
   autoPairAttempted: boolean;
@@ -498,8 +499,9 @@ export class AdapterService {
     };
 
     try {
-      await this.sendReq(conn, 'connect', connectParams, 15000);
+      const hello = await this.sendReq(conn, 'connect', connectParams, 15000) as {type?: string; server?: {version?: string}} | undefined;
       if (!current()) return;
+      conn.gatewayVersion = hello?.type==='hello-ok' && typeof hello.server?.version==='string' ? hello.server.version : undefined;
       conn.status = 'connected';
       conn.handshakeDone = true;
       conn.autoPairAttempted = false;
@@ -757,6 +759,29 @@ Instructions:
   }
 
   // ─── Public API ───────────────────────────────────────────────────────────
+
+  private async recoverTasks<T extends string>(taskIds: string[], recover: (findConnection: ConnectionLookup<AgentConnection>) => Promise<T>) {
+    let conn: AgentConnection | undefined;
+    const result = await recover(agentId => conn = this.connections.get(agentId));
+    if (result==='reconciled') {
+      const db = getDb();
+      for (const id of taskIds) {
+        const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as any;
+        broadcastSse({type:'task.updated',data:enrichTask(db,task)});
+      }
+      if (conn) void this.processNextTask(conn);
+    }
+    return result;
+  }
+
+  async reconcileDispatch(input: DispatchRecoveryInput) {
+    return this.recoverTasks([input.taskId],findConnection => this.control().reconcileExhaustedRun(findConnection,input));
+  }
+
+  async resumeApproved(input: ApprovalRecoveryInput) {
+    const ids = input.successorTaskId ? [input.taskId,input.successorTaskId] : [input.taskId];
+    return this.recoverTasks(ids,findConnection => this.control().resumeApproved(findConnection,input));
+  }
 
   async assignTaskToAgent(task: any, agentId: string) {
     let conn = this.connections.get(agentId);
