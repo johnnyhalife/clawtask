@@ -25,7 +25,7 @@ All notable changes to this project are documented in this file.
 ### Database
 - Additive `task_dispatches.operatorApproved` column (`INTEGER NOT NULL DEFAULT 0`, with startup migration of pending `operator_approved_followup` rows) and partial index `idx_dispatch_pending_task` preserve historical rows and per-task FIFO queue order.
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.
-- Startup adds `task_dispatches`, `task_sessions`, `task_approval_requests`, and `task_run_end_observations` with `CREATE TABLE IF NOT EXISTS`. Existing task, comment, and activity records remain unchanged.
+- Startup adds `task_dispatches`, `task_sessions`, `task_approval_requests`, `task_run_end_observations`, and `task_approval_decisions` with `CREATE TABLE IF NOT EXISTS`. Existing task, comment, and activity records remain unchanged.
 
 ### Bug fixes
 - Held approvals keep later comments in per-task order without delaying other tasks; preparation failures remain visible without clearing the approval guard. Operator recovery checks the original connection generation and explicit idle evidence, supports exact offline replay, and emits task updates only for new commits. Conflicting successor admission returns HTTP 409 and rolls back the handoff.
