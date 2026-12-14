@@ -27,7 +27,7 @@ npm run build
 npm run test:browser
 ```
 
-Playwright starts its own loopback-only production server with a temporary HOME, refuses to reuse an existing server, blocks service workers and intercepts all browser API responses using synthetic issue/comment fixtures. No production task, database, gateway or credential is needed. The quality workflow runs these checks after the production build. Unit tests separately exercise scroll intent.
+Playwright starts its own loopback-only production server with a temporary HOME and refuses to reuse an existing server. The scroll specs block service workers and use synthetic issue/comment fixtures. With SharedWorker disabled in that fixture, they verify that the issue and sidebar share one direct EventSource and that an injected comment renders. `shared-sse.spec.ts` separately exercises the real cross-tab SharedWorker against the isolated server. No production task, database, gateway or credential is needed. The quality workflow runs these checks after the production build. Unit tests separately exercise scroll intent.
 
 The keyboard reachability step focuses `Issue content` and sends a genuine host-native document-bottom chord: `Meta+ArrowDown` on Darwin, `Control+End` elsewhere. `tests/browser/scroll-to-bottom-key.ts` selects using Node's actual `process.platform`, not viewport size, mobile emulation or user-agent. The step retains bottom-position polling plus final-comment and reply-composer viewport assertions; programmatic scrolling used by separate intent fixtures does not replace this keyboard coverage. `npm test` includes deterministic Darwin/Linux/Windows/FreeBSD and default-host selection checks, which prove chord selection only, not browser scrolling on those platforms.
 
