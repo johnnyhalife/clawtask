@@ -19,12 +19,12 @@ All notable changes to this project are documented in this file.
 - All Issues includes every status by default. Status selections are explicit, including Backlog and Archived. Issue detail has Previous/Next buttons and unmodified left/right arrow shortcuts in the same grouped order, using the saved grouping preference.
 - Durable per-agent run ownership and FIFO human followups. Unknown acceptance, timeout and connection loss retain work instead of repeating it.
 - Done task sessions archive only after terminal run observation and idle gateway checks. Followups restore the same session before dispatch. Task responses expose dispatch and cleanup recovery state.
-- An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal; humans can inspect it via the approval requests API. Recording a proposal does not approve work, change task status, or release execution ownership.
+- An authenticated assigned agent can record an immutable, run-bound Git checkpoint proposal, including after reopening an unarchived task with pending cleanup. First creation records one audit event; humans can inspect all proposals via the API, and the current agent can read only its own. Recording a proposal does not approve work, change task status, or release execution ownership.
 
 ### Database
 - Additive `task_dispatches.operatorApproved` column (`INTEGER NOT NULL DEFAULT 0`, with startup migration of pending `operator_approved_followup` rows) and partial index `idx_dispatch_pending_task` preserve historical rows and per-task FIFO queue order.
 - Additive nullable task runtime preferences, revision and dispatch snapshots preserve historical rows and run ownership.
-- Startup adds task_dispatches and task_sessions with CREATE TABLE IF NOT EXISTS. Existing task, comment, and activity records remain unchanged.
+- Startup adds task_dispatches, task_sessions, and task_approval_requests with CREATE TABLE IF NOT EXISTS. Existing task, comment, and activity records remain unchanged.
 
 ### Bug fixes
 - Held approvals keep later comments in per-task order without delaying other tasks; preparation failures remain visible without clearing the approval guard. Operator recovery checks the original connection generation and explicit idle evidence, supports exact offline replay, and emits task updates only for new commits. Conflicting successor admission returns HTTP 409 and rolls back the handoff.

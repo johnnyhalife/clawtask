@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import { insertActivity, publishActivity } from './activity';
 
 interface Checkpoint {
   kind: 'git';
@@ -63,7 +64,7 @@ type Result = { kind: 'created' | 'existing'; request: ReturnType<typeof view> }
   | { kind: 'forbidden' | 'conflict' };
 
 export function recordApprovalProposal(db: Database.Database, taskId: string, agentId: string, proposal: Proposal): Result {
-  return db.transaction((): Result => {
+  const { activityId, ...result } = db.transaction((): Result & { activityId?: string } => {
     const task = db.prepare('SELECT status,assigneeId,assigneeType FROM tasks WHERE id=?').get(taskId) as
       { status: string; assigneeId: string | null; assigneeType: string | null } | undefined;
     if (task?.assigneeId !== agentId || task.assigneeType !== 'agent') return { kind: 'forbidden' };
@@ -79,12 +80,13 @@ export function recordApprovalProposal(db: Database.Database, taskId: string, ag
 
     // Bind to ClawTask's saved session, never to identity supplied by the caller.
     // This is a proposal only, not proof of the Gateway's current state or run end.
+    // cleanupPending is archive bookkeeping and can survive reopening an unarchived session.
     const binding = db.prepare(
       'SELECT d.sessionKey, s.sessionId, d.runtimeSessionRevision AS sessionRevision '
       + 'FROM task_dispatches d JOIN task_sessions s '
       + 'ON s.taskId=d.taskId AND s.agentId=d.agentId AND s.sessionKey=d.sessionKey '
       + "WHERE d.id=? AND d.runId=? AND d.taskId=? AND d.agentId=? AND d.state='running' "
-      + 'AND s.creationPending=0 AND s.cleanupPending=0',
+      + 'AND s.creationPending=0',
     ).get(proposal.dispatchId, proposal.runId, taskId, agentId) as Binding | undefined;
     if (!binding?.sessionId?.trim() || !binding.sessionRevision?.trim()) return { kind: 'conflict' };
 
@@ -94,8 +96,13 @@ export function recordApprovalProposal(db: Database.Database, taskId: string, ag
       + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *',
     ).get(randomUUID(), taskId, agentId, proposal.dispatchId, proposal.runId, binding.sessionKey, binding.sessionId,
       binding.sessionRevision, proposal.action, proposal.scope, proposal.checkpoint.ref, proposal.checkpoint.commit) as StoredRequest;
-    return { kind: 'created', request: view(stored) };
+    const activityId = insertActivity(db, {
+      taskId, actorId: agentId, actorType: 'agent', verb: 'approval_proposed', meta: { requestId: stored.id },
+    });
+    return { kind: 'created', request: view(stored), activityId };
   }).immediate();
+  if (activityId) publishActivity(db, activityId);
+  return result;
 }
 
 export function listApprovalProposals(db: Database.Database, taskId: string, agentId?: string) {

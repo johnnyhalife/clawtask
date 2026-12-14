@@ -48,6 +48,12 @@ When the receipt is gone, a separate successor can take over only after the orig
 
 An exact replay by the original actor can read the committed audit without a live connection. A replay does not submit, wake the queue, or broadcast. New recovery requires the original live connection and commits before emitting `task.updated` (both tasks for handoff). See [the operator contracts and examples](docs/gateway-session-lifecycle.md#reconcile-an-exhausted-owner-after-a-verified-journal-event).
 
+## 2026-12-14 — Immutable, run-bound checkpoint proposals
+
+Startup adds task_approval_requests without changing historical rows. First creation requires the current assigned agent, an open task, and an exact running dispatch/run joined to its saved agent and session key. The session must have a bound ID and no pending creation. A missing or blank lifecycle revision on a legacy dispatch fails closed; do not synthesize a revision. Pending or failed archival can outlive reopening an unarchived session, so cleanup state is not an admission check. The archive path still requires a done task, no pending or owned work, and an idle session.
+
+The table allows one immutable proposal per dispatch. An identical retry by the still-assigned agent returns the original proposal even after the run ends; changing its run, action, scope, or checkpoint conflicts. Only first creation writes approval_proposed activity, in the same transaction, with only the request ID in its metadata. Retries and rejected requests write nothing. The activity event is published after commit. A proposal does not approve work, end a run, advance the queue, or release an agent slot. See [the API and lifecycle contract](docs/gateway-session-lifecycle.md#approval-checkpoint-proposals).
+
 ## Technology Choices
 
 ### SQLite via better-sqlite3

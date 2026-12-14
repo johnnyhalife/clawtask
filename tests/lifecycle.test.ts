@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RunControl } from '../src/lib/run-control';
 import { admitAssignment, admitFollowup } from '../src/lib/run-store';
+import { recordApprovalProposal } from '../src/lib/approval-requests';
 let db: Database.Database,root: string;
 beforeEach(()=>{root=fs.mkdtempSync(path.join(os.tmpdir(),'clawtask-run-'));db=new Database(path.join(root,'test.db'));db.pragma('foreign_keys=ON');db.exec(fs.readFileSync('src/db/schema.sql','utf8'));db.prepare('INSERT INTO agents(id,openclawAgentId,displayName,apiKeyHash) VALUES(?,?,?,?)').run('a','test','Test','unused');task('t');});
 afterEach(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -370,6 +371,48 @@ test('gateway active or queued state prevents idle cleanup',async()=>{status('t'
 test('Gateway session status is accepted when hasActiveRun is omitted',async()=>{const f=fake();f.setHandler(m=>m==='sessions.describe'?{session:{sessionId:'status-session',status:'done',archived:false}}:undefined);await f.control.pump(f.conn);assert.equal(sends(f).length,1);assert.equal(row().state,'recovery');});
 test('archive and restore preserve original identity and restore before dispatch',async()=>{status('t','done');const f=fake();f.control.statusChanged(db.prepare('SELECT * FROM tasks WHERE id=?').get('t'));await f.control.cleanup(f.conn,'t');follow('c');await f.control.pump(f.conn);const restore=f.calls.findIndex(c=>c.method==='sessions.patch' && !c.params.archived),send=f.calls.findIndex(c=>c.method==='agent');assert.ok(restore>=0 && restore<send);assert.equal(patches(f)[0].params.expectedSessionId,patches(f)[1].params.expectedSessionId);assert.equal(sends(f)[0].params.sessionKey,'agent:test:clawtask:t');});
 test('restore failure keeps task done and pending followup, starts no run',async()=>{status('t','done');follow('c');const f=fake();f.get('agent:test:clawtask:t').archived=true;f.setHandler((m,p)=>{if(m==='sessions.patch' && !p.archived)throw Error('restore failed');});await f.control.pump(f.conn);assert.equal(sends(f).length,0);assert.equal(row().state,'pending');assert.equal((db.prepare('SELECT status FROM tasks WHERE id=?').get('t') as any).status,'done');});
+test('reopened unarchived session can record a proposal after failed cleanup, then archive on completion', async()=>{
+ const f=fake();
+ const session=f.get('agent:test:clawtask:t');
+ session.lifecycleRevision='revision-followup';
+ const taskRow=()=>db.prepare('SELECT * FROM tasks WHERE id=?').get('t') as {status:string};
+ const cleanupRow=()=>db.prepare('SELECT cleanupPending,cleanupAttempts,errorCode FROM task_sessions WHERE taskId=?').get('t');
+ status('t','done');
+ f.control.statusChanged(taskRow());
+ f.setHandler(m=>{if(m==='sessions.patch')throw Error('archive failed');});
+ await f.control.cleanup(f.conn,'t');
+ const failed={cleanupPending:1,cleanupAttempts:1,errorCode:'archive_failed'};
+ assert.deepEqual(cleanupRow(),failed);
+ assert.equal(session.archived,false);
+
+ let result: ReturnType<typeof recordApprovalProposal> | undefined;
+ f.setHandler((m,p)=>{
+  if(m!=='agent.wait')return;
+  const dispatch=row();
+  assert.equal(taskRow().status,'in_progress');
+  assert.equal(dispatch.state,'running');
+  assert.equal(dispatch.runId,p.runId);
+  result=recordApprovalProposal(db,'t','a',{
+   dispatchId:dispatch.id,runId:p.runId,action:'Publish reviewed commit',scope:'One branch',
+   checkpoint:{kind:'git',ref:'refs/heads/reviewed',commit:'1'.repeat(40)},
+  });
+  assert.deepEqual(cleanupRow(),failed);
+  status('t','done');
+  return {runId:p.runId,status:'ok',endedAt:123};
+ });
+ follow('after-failed-archive');
+ await f.control.pump(f.conn);
+ assert.equal(result?.kind,'created');
+ if(result?.kind==='created') {
+  assert.equal(result.request.sessionId,session.sessionId);
+  assert.equal(result.request.sessionRevision,'revision-followup');
+ }
+ assert.equal(row().state,'completed');
+ assert.equal(sends(f).length,1);
+ assert.deepEqual(patches(f).map(call=>call.params.archived),[true,true]);
+ assert.equal(session.archived,true);
+ assert.deepEqual(cleanupRow(),{cleanupPending:0,cleanupAttempts:2,errorCode:null});
+});
 test('missing session on followup is explicit recovery, never replacement creation',async()=>{status('t','done');follow('c');const f=fake();f.setHandler(m=>m==='sessions.describe'?{session:null}:undefined);await f.control.pump(f.conn);assert.equal(sends(f).length,0);assert.equal(row().errorCode,'restore_or_identity_failed');assert.equal(patches(f).length,0);});
 test('changed session identity cannot mutate the replacement',async()=>{status('t','done');const f=fake();f.control.statusChanged(db.prepare('SELECT * FROM tasks WHERE id=?').get('t'));await f.control.cleanup(f.conn,'t');follow('c');f.get('agent:test:clawtask:t').sessionId='replacement';await f.control.pump(f.conn);assert.equal(sends(f).length,0);assert.equal(patches(f).length,1);assert.equal(row().state,'pending');});
 test('comment during archive is retained and then restored before submission',async()=>{status('t','done');const f=fake();f.control.statusChanged(db.prepare('SELECT * FROM tasks WHERE id=?').get('t'));f.setHandler((m,p)=>{if(m==='sessions.patch' && p.archived)follow('during');});await f.control.cleanup(f.conn,'t');assert.equal(row().state,'pending');await f.control.pump(f.conn);assert.equal(sends(f).length,1);assert.equal(patches(f)[1].params.archived,false);});
