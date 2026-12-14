@@ -24,7 +24,7 @@ The September 10 blocked-task fix remains unchanged in meaning and now applies t
 
 ## 2026-10-09 — Additive schema and operator-owned release
 
-Startup creates task_dispatches and task_sessions without altering historical task/comment/activity records. These tables persist recovery state; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
+Startup creates `task_dispatches`, `task_sessions`, and `task_run_end_observations` without altering historical task/comment/activity records. These tables persist recovery state and exact terminal waits received by the adapter; an image downgrade does not honor that state. Save the previous image digest and a consistent database backup before deployment. Drain accepted runs and followups, or establish an explicit recovery hold, before rollback. Do not automatically restore the database.
 
 Johnny owns the main push and deployment, then triggers harmless production tasks manually. The live test includes blocked → done → archived: blocked is an unfinished task, even when its run has ended. See README.md for the checklist. Local testing is not proof of Node 20 CI or the production container.
 
@@ -197,6 +197,10 @@ Use the audited authenticated .5 hello/method contract plus actual full session 
 Require the .5 semantic baseline rather than maintaining an obsolete .4 receipt-only/null-CAS path. Qualify exact .5 and .8 releases from immutable source audit; never infer support for .6/.7 or later/custom releases from a numeric minimum or method names. Retain full row/receipt proof, separately signed non-admin session mutation and backend identity/revision admission constraints. The .8 audit and rollout procedure are in docs/runtime-gateway-rollout.md; signed fake-socket coverage is not live-provider acceptance.
 
 An additive upgrade is not a legacy revision migration. Revisionless bound sessions remain held on the same identity/dispatch with zero runtime patches/submissions, preserving accepted ownership and counters across reopen/restart. No synthetic revision, replacement, historical sweep or reset API is introduced. If a supported same-identity recovery cannot be separately authorized and proved, the hold stays unresolved. Deployment and live acceptance are separately owner-controlled; no Gateway/default/permission change follows automatically from this compatibility policy.
+
+## 2026-10-28 — Compact property menus escape scroll clips
+
+Render status/priority ChipSelect menus in an anchored, viewport-bounded body portal rather than increasing z-index inside the horizontal mobile metadata scroller. CSS overflow axis coupling clips the absolute menu regardless of stacking order. Preserve the metadata scroller and single issue content owner. Dismiss on ancestor/viewport movement instead of keeping a potentially detached overlay; local option scrolling remains available on short viewports. This does not convert create-task typeahead menus or unrelated pickers. See [root cause and regression checks](docs/issue-chip-dropdown.md).
 
 ## 2026-11-08 — Qualify OpenClaw releases at or above 2026.10.5
 

@@ -73,10 +73,45 @@ test('a valid wait is durably recorded with the exact dispatch identity before r
  assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),1);
 });
 
+for (const start of [{}, {startedAt:null}, {startedAt:123}]) test('wait records an optional or valid start '+JSON.stringify(start),async()=>{
+ const f=fake();
+ f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123,...start} : undefined);
+ await f.control.pump(f.conn);
+ assert.equal(row().state,'outcome_required');
+ assert.equal(row().attempts,1);
+ assert.deepEqual(db.prepare('SELECT startedAt,endedAt FROM task_run_end_observations').get(),
+  {startedAt:start.startedAt ?? null,endedAt:123});
+});
+
+test('a matching restart consumes one wait per pump without recording evidence or handing off',async()=>{
+ const f=fake();task('next','done');
+ f.setHandler((method,params)=>method==='agent.wait' ? {
+  runId:params.runId,status:'error',stopReason:'restart',startedAt:100,endedAt:123,
+ } : undefined);
+ await f.control.pump(f.conn);
+ const saved=row();
+ assert.equal(saved.state,'recovery');
+ assert.equal(saved.attempts,1);
+ follow('later','next');
+ for (let pump=2;pump<=3;pump++) {
+  await f.create().pump(f.conn);
+  assert.equal(row().id,saved.id);
+  assert.equal(row().state,'recovery');
+  assert.equal(row().attempts,pump);
+  assert.equal(f.conn.currentTaskId,'t');
+  assert.equal(f.conn.currentRunId,saved.runId);
+  assert.equal(f.calls.filter(c=>c.method==='agent.wait').length,pump);
+  assert.equal(sends(f).length,1);
+  assert.equal(patches(f).length,0);
+  assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),0);
+  assert.equal(db.prepare("SELECT state FROM task_dispatches WHERE commentId='later'").pluck().get(),'pending');
+ }
+});
+
 test('incomplete, pending or malformed waits do not record evidence or release the slot',async()=>{
  const f=fake();task('next');await f.control.pump(f.conn);
- const replies=[{endedAt:Infinity},{endedAt:0},{pendingError:true},{yielded:'unknown'},{startedAt:124},{status:'timeout'},
-  {status:'error',stopReason:'restart'}];
+ const replies=[{endedAt:Infinity},{endedAt:0},{pendingError:true},{yielded:'unknown'},{status:'timeout'},
+  ...[124,0,-1,1.5,Infinity,Number.MAX_SAFE_INTEGER+1,'100',false].map(startedAt=>({startedAt}))];
  for(const reply of replies){
   db.prepare('UPDATE task_dispatches SET attempts=0 WHERE taskId=?').run('t');
   f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'ok',endedAt:123,...reply} : undefined);

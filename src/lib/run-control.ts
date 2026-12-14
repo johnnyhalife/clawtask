@@ -19,16 +19,17 @@ function timestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function observedRunEnd(result: any, runId: string | null): WaitObservation | null {
-  if (!runId || result?.runId !== runId || (result.status !== 'ok' && result.status !== 'error')
+function classifyWaitResult(result: any, runId: string | null): WaitObservation | 'restart' | null {
+  if (!runId || result?.runId !== runId) return null;
+  // The Gateway may still resume a run interrupted by its own restart.
+  if (result.stopReason === 'restart') return 'restart';
+  if ((result.status !== 'ok' && result.status !== 'error')
     || (result.yielded !== undefined && result.yielded !== false)
     || (result.pendingError !== undefined && result.pendingError !== false)
-    // The Gateway may still resume a run interrupted by its own restart.
-    || result.stopReason === 'restart'
     || !timestamp(result.endedAt)) return null;
-  const startedAt = result.startedAt;
-  if (startedAt !== undefined && (!timestamp(startedAt) || startedAt > result.endedAt)) return null;
-  return { status: result.status, startedAt: startedAt ?? null, endedAt: result.endedAt };
+  const startedAt = result.startedAt ?? null;
+  if (startedAt !== null && (!timestamp(startedAt) || startedAt > result.endedAt)) return null;
+  return { status: result.status, startedAt, endedAt: result.endedAt };
 }
 
 /** One local owner per agent, one serialized lifecycle operation per task. */
@@ -282,7 +283,8 @@ export class RunControl {
         this.log('wait',row);
         if (!this.available(conn) || this.owner(conn.agentId)?.id!==row.id || conn.currentRunId!==row.runId) return false;
         // Timeout can be an observation or run timeout: neither releases ownership here.
-        const observation=observedRunEnd(result,row.runId);
+        const observation=classifyWaitResult(result,row.runId);
+        if (observation==='restart') { this.retain(row,'wait_restart_observed');return false; }
         if (!observation) continue;
         let released;
         try { released=this.commitWaitObservation(row,observation); }
