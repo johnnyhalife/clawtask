@@ -6,6 +6,7 @@ export interface Dispatch {
   runtimeSettings?: string | null; runtimeSessionRevision?: string | null;
   commentId: string | null; runId: string | null; state: string; attempts: number;
   errorCode?: string | null;
+  operatorApproved?: 0 | 1;
 }
 
 export class AssignmentConflict extends Error {}

@@ -3,6 +3,7 @@ import { getDb } from '@/db/db';
 import { getAdapterService } from '@/lib/adapter';
 import { requireActor } from '@/lib/auth';
 import { err, ok } from '@/lib/response';
+import { AssignmentConflict } from '@/lib/run-store';
 import { resolveTaskId } from '@/lib/tasks';
 
 const validId = (id: unknown): id is string => typeof id==='string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
@@ -27,8 +28,14 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   const successor = successorTaskId===undefined ? undefined : resolveTaskId(getDb(),successorTaskId);
   if (successorTaskId!==undefined && !successor) return err('NOT_FOUND','Successor task not found',404);
   if (successor===taskId) return err('INVALID_APPROVAL_RECOVERY','The successor must be a different task',400);
-  const result = await getAdapterService().resumeApproved({taskId,dispatchId,runId,approvalCommentId,skipCommentIds,actorId:actor.actorId,
-    ...successor ? {successorTaskId:successor} : {}});
+  let result;
+  try {
+    result = await getAdapterService().resumeApproved({taskId,dispatchId,runId,approvalCommentId,skipCommentIds,actorId:actor.actorId,
+      ...successor ? {successorTaskId:successor} : {}});
+  } catch (error) {
+    if (error instanceof AssignmentConflict) return err('ASSIGNMENT_CONFLICT',error.message,409);
+    throw error;
+  }
   if (result==='reconciled' || result==='already_reconciled') return ok({dispatchId,runId,approvalCommentId,successorTaskId:successor,result});
   if (result==='agent_unavailable') return err('AGENT_UNAVAILABLE','The original agent connection is not ready',503);
   if (result==='run_unverified') return err('RUN_UNVERIFIED','The Gateway did not confirm a final receipt for the original run',409);

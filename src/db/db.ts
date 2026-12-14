@@ -187,6 +187,12 @@ function runMigrations(db: Database.Database) {
     if (!dispatchCols.includes(column)) db.exec(`ALTER TABLE task_dispatches ADD COLUMN ${column} TEXT`);
   }
 
+  // Keep the guard on pending approvals written before provenance and diagnostics were split.
+  if (!dispatchCols.includes('operatorApproved')) db.transaction(() => {
+    db.exec('ALTER TABLE task_dispatches ADD COLUMN operatorApproved INTEGER NOT NULL DEFAULT 0 CHECK(operatorApproved IN (0,1))');
+    db.exec("UPDATE task_dispatches SET operatorApproved=1,errorCode=NULL WHERE state='pending' AND errorCode='operator_approved_followup'");
+  })();
+
   // Unknown session creation cannot be retried/adopted after restart. Historical rows are unchanged.
   const sessionCols = (db.pragma('table_info(task_sessions)') as Array<{ name: string }>).map(c => c.name);
   if (!sessionCols.includes('creationPending')) db.exec('ALTER TABLE task_sessions ADD COLUMN creationPending INTEGER NOT NULL DEFAULT 0');

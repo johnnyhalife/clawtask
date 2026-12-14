@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDb } from '@/db/db';
 import { v4 as uuidv4 } from 'uuid';
-import { RunControl, type ApprovalRecoveryInput, type DispatchRecoveryInput } from './run-control';
+import { RunControl, type ApprovalRecoveryInput, type ConnectionLookup, type DispatchRecoveryInput } from './run-control';
 import { prepareTaskRuntime, type CreationHandoff } from './runtime-control';
 import { verifyRuntimeContract } from './runtime-contract';
 import type { TaskRuntime } from './task-runtime';
@@ -760,33 +760,27 @@ Instructions:
 
   // ─── Public API ───────────────────────────────────────────────────────────
 
-  async reconcileDispatch(input: DispatchRecoveryInput) {
-    const dispatch = getDb().prepare('SELECT agentId FROM task_dispatches WHERE id=? AND taskId=? AND runId=?')
-      .get(input.dispatchId,input.taskId,input.evidence.runId) as { agentId: string } | undefined;
-    if (!dispatch) return 'conflict';
-    const conn = this.connections.get(dispatch.agentId);
-    if (!conn) return 'agent_unavailable';
-    const result = await this.control().reconcileExhaustedRun(conn,input);
-    if (result==='reconciled') void this.processNextTask(conn);
-    return result;
-  }
-
-  async resumeApproved(input: ApprovalRecoveryInput) {
-    const db = getDb();
-    const dispatch = db.prepare('SELECT agentId FROM task_dispatches WHERE id=? AND taskId=? AND runId=?')
-      .get(input.dispatchId,input.taskId,input.runId) as { agentId: string } | undefined;
-    if (!dispatch) return 'conflict';
-    const conn = this.connections.get(dispatch.agentId);
-    if (!conn) return 'agent_unavailable';
-    const result = await this.control().resumeApproved(conn,input);
+  private async recoverTasks<T extends string>(taskIds: string[], recover: (findConnection: ConnectionLookup<AgentConnection>) => Promise<T>) {
+    let conn: AgentConnection | undefined;
+    const result = await recover(agentId => conn = this.connections.get(agentId));
     if (result==='reconciled') {
-      if (input.successorTaskId) for (const id of [input.taskId,input.successorTaskId]) {
+      const db = getDb();
+      for (const id of taskIds) {
         const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as any;
         broadcastSse({type:'task.updated',data:enrichTask(db,task)});
       }
-      void this.processNextTask(conn);
+      if (conn) void this.processNextTask(conn);
     }
     return result;
+  }
+
+  async reconcileDispatch(input: DispatchRecoveryInput) {
+    return this.recoverTasks([input.taskId],findConnection => this.control().reconcileExhaustedRun(findConnection,input));
+  }
+
+  async resumeApproved(input: ApprovalRecoveryInput) {
+    const ids = input.successorTaskId ? [input.taskId,input.successorTaskId] : [input.taskId];
+    return this.recoverTasks(ids,findConnection => this.control().resumeApproved(findConnection,input));
   }
 
   async assignTaskToAgent(task: any, agentId: string) {

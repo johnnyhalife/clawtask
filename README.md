@@ -119,6 +119,8 @@ All responses follow the envelope:
 | `POST` | `/api/v1/tasks/:id/status` | Set task status |
 | `POST` | `/api/v1/tasks/:id/assign` | Assign task |
 | `POST` | `/api/v1/tasks/:id/cancel` | Cancel in-progress task |
+| `POST` | `/api/v1/tasks/:id/reconcile-dispatch` | Human-only [reconciliation of an exhausted done-task dispatch](docs/gateway-session-lifecycle.md#reconcile-an-exhausted-owner-after-a-verified-journal-event) with verified Gateway journal evidence |
+| `POST` | `/api/v1/tasks/:id/resume-approved` | Human-only [resume of an approved comment](docs/gateway-session-lifecycle.md#resume-an-approved-comment-on-an-in-progress-task) or [archive-fenced handoff to a successor](docs/gateway-session-lifecycle.md#hand-off-an-approval-after-retiring-the-original-session) |
 | `GET/POST` | `/api/v1/tasks/:id/comments` | List or post comments |
 | `GET` | `/api/v1/tasks/:id/activity` | Activity log |
 
