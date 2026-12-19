@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RunControl } from '../src/lib/run-control';
 import { admitAssignment, admitFollowup } from '../src/lib/run-store';
-import { recordApprovalProposal } from '../src/lib/approval-requests';
+import { recordApprovalDecision, recordApprovalProposal } from '../src/lib/approval-requests';
 let db: Database.Database,root: string;
 beforeEach(()=>{root=fs.mkdtempSync(path.join(os.tmpdir(),'clawtask-run-'));db=new Database(path.join(root,'test.db'));db.pragma('foreign_keys=ON');db.exec(fs.readFileSync('src/db/schema.sql','utf8'));db.prepare('INSERT INTO agents(id,openclawAgentId,displayName,apiKeyHash) VALUES(?,?,?,?)').run('a','test','Test','unused');task('t');});
 afterEach(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -439,6 +439,79 @@ test('describe retries with agentId only for a legacy Gateway contract',async()=
 
 test('wait timeout keeps ownership, stable key, and uses three bounded waits',async()=>{const f=fake();await f.control.pump(f.conn);assert.equal(f.conn.currentTaskId,'t');assert.equal(f.conn.currentRunId,row().id);assert.equal(row().state,'recovery');assert.equal(sends(f).length,1);assert.equal(f.calls.filter(c=>c.method==='agent.wait').length,3);assert.equal(sends(f)[0].params.idempotencyKey,row().id);});
 test('long run completes after timeout without duplicate dispatch',async()=>{const f=fake();let waits=0;f.setHandler((m,p)=>{if(m==='agent.wait' && ++waits===2){status('t','done');return {runId:p.runId,status:'ok',endedAt:123};}});await f.control.pump(f.conn);assert.equal(sends(f).length,1);assert.equal(row().state,'completed');assert.equal(f.conn.currentTaskId,null);assert.equal(patches(f).length,1);});
+test('lost terminal reply across restart holds the owner, early approval and other queued work',async()=>{
+ const dbPath=path.join(root,'test.db');
+ const receiptPath=path.join(root,'fake-gateway-terminal.json');
+ const sessionKey='agent:test:clawtask:t';
+ const revision='revision-1';
+ const live=fake();
+ live.get(sessionKey).lifecycleRevision=revision;
+ let requestId='';
+ live.setHandler((method,params)=>{
+  if(method!=='agent.wait') return;
+  const saved=row();
+  assert.equal(saved.state,'running');
+  assert.equal(params.runId,saved.id);
+  const proposal=recordApprovalProposal(db,'t','a',{
+   dispatchId:saved.id,runId:params.runId,action:'Publish reviewed checkpoint',scope:'Only the recorded branch',
+   checkpoint:{kind:'git',ref:'refs/heads/reviewed',commit:'1'.repeat(40)},
+  });
+  assert.equal(proposal.kind,'created');
+  if (!('request' in proposal)) throw Error('Expected persisted request');
+  requestId=proposal.request.id;
+  const decision=recordApprovalDecision(db,'t',requestId,'h','approved');
+  assert.equal(decision.kind,'created');
+  fs.writeFileSync(receiptPath,JSON.stringify({runId:params.runId,status:'ok',endedAt:123}));
+  throw Error('fake link dropped before delivering terminal reply');
+ });
+ await live.control.pump(live.conn);
+ const original=row();
+ assert.equal(original.state,'recovery');
+ assert.equal(original.errorCode,'wait_or_transport_failed');
+ assert.equal(original.attempts,1);
+ assert.equal(sends(live).length,1);
+ assert.equal(sends(live)[0].params.idempotencyKey,original.id);
+ follow('unrelated-comment');
+ task('next');
+ const next=db.prepare('SELECT * FROM tasks WHERE id=?').get('next');
+ admitAssignment(db,next);
+ const queued=()=>db.prepare("SELECT taskId,commentId,runId,state FROM task_dispatches WHERE id<>? ORDER BY seq").all(original.id);
+ const pending=[
+  {taskId:'t',commentId:'unrelated-comment',runId:null,state:'pending'},
+  {taskId:'next',commentId:null,runId:null,state:'pending'},
+ ];
+ assert.deepEqual(queued(),pending);
+
+ db.close();
+ db=new Database(dbPath);
+ db.pragma('foreign_keys=ON');
+ const restarted=fake();
+ Object.assign(restarted.get(sessionKey),{lifecycleRevision:revision,lastRunId:'not-the-owned-run',activeRunIds:[]});
+ restarted.setHandler((method,params)=>{
+  if(method!=='agent.wait') return;
+  const receipt=JSON.parse(fs.readFileSync(receiptPath,'utf8'));
+  assert.equal(receipt.runId,params.runId);
+  // The fake retains the exact result, but the deployed contract does not expose it here.
+  return {runId:params.runId,status:'timeout'};
+ });
+ // Explicit pumping consumes the persisted attempt budget; no real clock or network.
+ for(let i=0;i<3;i++) await restarted.control.pump(restarted.conn);
+ const held=row();
+ assert.equal(held.id,original.id);
+ assert.equal(held.runId,original.runId);
+ assert.equal(held.state,'recovery');
+ assert.equal(held.attempts,6);
+ assert.equal(held.errorCode,'recovery_required');
+ assert.deepEqual(restarted.calls.filter(c=>c.method==='agent.wait').map(c=>c.params.runId),Array(5).fill(original.runId));
+ assert.equal(sends(restarted).length,0);
+ assert.deepEqual(queued(),pending);
+ assert.equal(db.prepare('SELECT count(*) FROM task_run_end_observations').pluck().get(),0);
+ assert.deepEqual(db.prepare('SELECT requestId,actorId,decision FROM task_approval_decisions').get(),
+  {requestId,actorId:'h',decision:'approved'});
+ assert.equal(db.prepare("SELECT status FROM tasks WHERE id='t'").pluck().get(),'in_progress');
+ assert.equal(db.prepare("SELECT sessionId FROM task_sessions WHERE taskId='t'").pluck().get(),'session-'+sessionKey);
+});
+
 test('a valid wait is durably recorded with the exact dispatch identity before releasing the owner',async()=>{
  const f=fake();
  f.setHandler((method,params)=>method==='agent.wait' ? {runId:params.runId,status:'error',startedAt:100,endedAt:123,error:'private output'} : undefined);
