@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 - The image build runs on the cluster BuildKit service instead of a BuildKit container on the host Docker daemon. The ARC runner no longer needs the host Docker socket. Docker Hub login, the push and the `latest` tag stay the same.
 
 ### Features
+- Human operators can retire an exhausted dispatch without retrying it after the exact original Gateway session is manually archived and verified. The old task stays Todo and unassigned, pending follow-up history is preserved, and unrelated queued work can proceed.
 - Authenticated human operators can resume an existing approved comment on an in-progress task after the Gateway verifies the exact exhausted run ended and the original session is idle. Recovery preserves comment history, audits explicitly skipped older messages, and never replays the old run.
 - If the run receipt is gone, operators can hand off the approved work to a separate staged task after verifying the original Gateway session remains manually archived. The retired task is not replayed or marked successful.
 - Authenticated human operators can reconcile an exhausted dispatch for a done task using verified run-end journal evidence and the original archived, idle session. The operation audits release of the old owner without replaying it or claiming success.

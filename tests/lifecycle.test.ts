@@ -111,6 +111,90 @@ test('journal reconciliation rejects missing active-run evidence and a changed c
  assert.equal(f.conn.currentRunId,saved.runId);
 });
 
+async function detachedWithLostRun() {
+ const {f,saved}=await staleOwner();
+ const session=f.get(saved.sessionKey);
+ f.conn.gatewayVersion='2026.12.5';
+ Object.assign(session,{archived:true,archiveReason:'manual',archivedAt:Date.now(),lifecycleRevision:'archive-r1'});
+ follow('old-followup');
+ db.prepare("UPDATE tasks SET status='todo',assigneeId=NULL,assigneeType=NULL WHERE id='t'").run();
+ db.prepare("INSERT INTO task_dispatches(id,taskId,agentId,sessionKey,runId,state,errorCode) VALUES('historical','t','a',?,'older-run','outcome_required','terminal_without_task_outcome')").run(saved.sessionKey);
+ const pendingId=db.prepare("SELECT id FROM task_dispatches WHERE commentId='old-followup'").pluck().get() as string;
+ const input={taskId:'t',dispatchId:saved.id,runId:saved.runId,actorId:'operator',
+  expectedLifecycleRevision:'archive-r1',cancelPendingDispatchIds:[pendingId]};
+ return {f,saved,session,input,pendingId};
+}
+
+test('retiring the exact archived run unblocks the next task without replaying detached work',async()=>{
+ const {f,saved,input,pendingId}=await detachedWithLostRun();
+ assert.equal(await f.control.retireDispatch(()=>f.conn,input),'reconciled');
+ assert.equal(f.conn.currentRunId,null);
+ assert.deepEqual(row(),{...saved,state:'completed',errorCode:'operator_retired_without_retry'});
+ assert.equal(db.prepare('SELECT errorCode FROM task_dispatches WHERE id=?').pluck().get(pendingId),'operator_cancelled_by_retirement');
+ assert.equal(db.prepare("SELECT state FROM task_dispatches WHERE id='historical'").pluck().get(),'outcome_required');
+ assert.equal(db.prepare("SELECT content FROM comments WHERE id='old-followup'").pluck().get(),'old-followup');
+ assert.deepEqual(db.prepare("SELECT status,assigneeId,assigneeType FROM tasks WHERE id='t'").get(),
+  {status:'todo',assigneeId:null,assigneeType:null});
+ assert.throws(()=>admitAssignment(db,{id:'t',status:'todo',assigneeId:'a',assigneeType:'agent'}),/retired/i);
+ await f.control.pump(f.conn);
+ assert.deepEqual(sends(f).map(call=>call.params.message),['t','next-comment']);
+ const nextRun=f.conn.currentRunId;
+ assert.equal(await f.control.retireDispatch(()=>f.conn,input),'already_reconciled');
+ assert.equal(await f.control.retireDispatch(()=>f.conn,{...input,actorId:'other'}),'conflict');
+ assert.equal(f.conn.currentRunId,nextRun);
+ assert.equal(db.prepare("SELECT COUNT(*) FROM activity WHERE verb='dispatch_retired'").pluck().get(),1);
+});
+
+test('retirement holds ownership on absent or changed archive fence, pending scope or connection',async()=>{
+ const {f,saved,session,input}=await detachedWithLostRun();
+ assert.equal(await f.control.retireDispatch(()=>f.conn,{...input,cancelPendingDispatchIds:[]}),'conflict');
+ const good={...session};
+ for (const bad of [{archived:false},{archiveReason:'automatic'},{activeRunIds:['other']},
+  {activeRunIds:undefined},{sessionId:'replacement'},{lifecycleRevision:'other'}]) {
+  Object.assign(session,good,bad);
+  assert.equal(await f.control.retireDispatch(()=>f.conn,input),'session_unverified');
+ }
+ Object.assign(session,good);
+ f.setHandler(m=>{if(m==='sessions.describe') f.conn.generation++;});
+ assert.equal(await f.control.retireDispatch(()=>f.conn,input),'conflict');
+ assert.deepEqual(row(),saved);
+ assert.equal(sends(f).length,1);
+ assert.equal(db.prepare("SELECT COUNT(*) FROM activity WHERE verb='dispatch_retired'").pluck().get(),0);
+});
+
+test('retirement rolls back owner, unsent dispatch and session together when the audit fails',async()=>{
+ const {f,saved,input}=await detachedWithLostRun();
+ const snapshot=()=>['tasks','task_dispatches','task_sessions','activity','comments'].map(table=>db.prepare('SELECT * FROM '+table).all());
+ const before=snapshot();
+ db.exec("CREATE TRIGGER reject_retirement BEFORE INSERT ON activity WHEN NEW.verb='dispatch_retired' BEGIN SELECT RAISE(ABORT,'retirement audit rejected'); END;");
+ await assert.rejects(f.control.retireDispatch(()=>f.conn,input),/retirement audit rejected/);
+ assert.deepEqual(snapshot(),before);
+ assert.equal(f.conn.currentRunId,saved.runId);
+ assert.equal(sends(f).length,1);
+});
+
+test('retirement refuses a new follow-up admitted while reading the archive fence',async()=>{
+ const {f,saved,input,session}=await detachedWithLostRun();
+ const started=deferred(), reply=deferred();
+ f.setHandler(async method=>{if(method==='sessions.describe'){started.resolve(undefined);return reply.promise;}});
+ const retiring=f.control.retireDispatch(()=>f.conn,input);
+ await started.promise;
+ db.prepare("INSERT INTO comments(id,taskId,authorId,authorType,content) VALUES('late-followup','t','h','human','Later instruction')").run();
+ db.prepare("INSERT INTO task_dispatches(id,taskId,agentId,sessionKey,commentId,state) VALUES('late-dispatch','t','a',?,'late-followup','pending')").run(saved.sessionKey);
+ reply.resolve({session});
+ assert.equal(await retiring,'conflict');
+ assert.deepEqual(row(),saved);
+ assert.equal(db.prepare("SELECT state FROM task_dispatches WHERE id='late-dispatch'").pluck().get(),'pending');
+ assert.equal(db.prepare("SELECT COUNT(*) FROM activity WHERE verb='dispatch_retired'").pluck().get(),0);
+});
+
+test('retirement blocks reassignment even without an older outcome-required row',async()=>{
+ const {f,input}=await detachedWithLostRun();
+ db.prepare("DELETE FROM task_dispatches WHERE id='historical'").run();
+ assert.equal(await f.control.retireDispatch(()=>f.conn,input),'reconciled');
+ assert.throws(()=>admitAssignment(db,{id:'t',status:'todo',assigneeId:'a',assigneeType:'agent'}),/retired/i);
+});
+
 async function heldApproval() {
  const {f,saved}=await staleOwner();
  status('t','in_progress');
