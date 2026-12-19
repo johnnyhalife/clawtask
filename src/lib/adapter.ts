@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { getDb } from '@/db/db';
 import { v4 as uuidv4 } from 'uuid';
-import { RunControl, type ApprovalRecoveryInput, type ConnectionLookup, type DispatchRecoveryInput } from './run-control';
+import { RunControl, type ApprovalRecoveryInput, type ConnectionLookup, type DispatchRecoveryInput, type DispatchRetirementInput } from './run-control';
 import { prepareTaskRuntime, type CreationHandoff } from './runtime-control';
 import { verifyRuntimeContract } from './runtime-contract';
 import type { TaskRuntime } from './task-runtime';
@@ -776,6 +776,10 @@ Instructions:
 
   async reconcileDispatch(input: DispatchRecoveryInput) {
     return this.recoverTasks([input.taskId],findConnection => this.control().reconcileExhaustedRun(findConnection,input));
+  }
+
+  async retireDispatch(input: DispatchRetirementInput) {
+    return this.recoverTasks([input.taskId],findConnection => this.control().retireDispatch(findConnection,input));
   }
 
   async resumeApproved(input: ApprovalRecoveryInput) {

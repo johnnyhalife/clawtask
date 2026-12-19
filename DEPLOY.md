@@ -26,7 +26,7 @@ No external database. No Redis. Single container.
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `CLAWTASK_PUBLIC_URL` | **Yes in prod** | `http://localhost:3333` | Public-facing base URL. Injected into agent wake prompts so agents can call back. Set to `https://clawtask.example.com`. |
-| `CLAWTASK_APPROVAL_TOKEN` | Only for checkpoint decisions | Unset (decisions disabled) | Independent operator secret, at least 32 characters, distinct from all UI, agent and external API credentials. See [enabling checkpoint decisions](#enabling-checkpoint-decisions). |
+| `CLAWTASK_APPROVAL_TOKEN` | For checkpoint decisions and detached dispatch retirement | Unset (both disabled) | Independent operator secret, at least 32 characters, distinct from all UI, agent and external API credentials. See [enabling checkpoint decisions](#enabling-checkpoint-decisions). |
 | `NODE_ENV` | Yes | `development` | Set to `production` for the built image. |
 | `PORT` | No | `3000` | Port Next.js listens on inside the container. |
 | `HOME` | No | `/root` | Controls where the device keypair is stored (`$HOME/.clawtask/gateway-device-key.pem`). Override if running as non-root. |
@@ -96,6 +96,8 @@ CMD ["node", "server.js"]
 ---
 
 ## Enabling checkpoint decisions
+
+The same independent operator secret is required for [detached dispatch retirement](docs/gateway-session-lifecycle.md#retire-a-detached-dispatch-without-retrying-it), including receipt replays.
 
 Decision writes are off unless `CLAWTASK_APPROVAL_TOKEN` is set in the application server environment. Generate an independent random token (for example, `openssl rand -hex 32`) and supply it through your deployment secret management. Do not reuse the UI token or any agent or external API key, pass it to agent environments, commit it, expose it in logs, or bake it into the image. Set it only for the ClawTask app and share it through the approved channel with operators who may decide. Use HTTPS or the deployment’s trusted transport; never log the `X-ClawTask-Approval-Token` header. The application requires at least 32 characters and refuses the normal UI token and any stored agent or external API key as this setting. Other app functions work without it.
 

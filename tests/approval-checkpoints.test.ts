@@ -9,6 +9,7 @@ import { NextRequest } from 'next/server';
 import { POST as decideRoute } from '../src/app/api/v1/tasks/[id]/approval-requests/[requestId]/decision/route';
 import { GET, POST } from '../src/app/api/v1/tasks/[id]/approval-requests/route';
 import { POST as statusRoute } from '../src/app/api/v1/tasks/[id]/status/route';
+import { POST as retireRoute } from '../src/app/api/v1/tasks/[id]/retire-dispatch/route';
 import { addSseWriter } from '../src/lib/sse';
 
 const schema = fs.readFileSync('src/db/schema.sql', 'utf8');
@@ -182,6 +183,32 @@ test('malformed input cannot persist a request or supply its own decision or ide
     assert.equal((await post(body)).status,400,JSON.stringify(body));
   }
   assert.equal(db.prepare('SELECT count(*) FROM task_approval_requests').pluck().get(),0);
+});
+
+test('detached retirement and replay require the human bearer and independent operator credential', async () => {
+  const calls: unknown[] = [];
+  globalThis.__clawtask_adapter = { retireDispatch: async (input: unknown) => {
+    calls.push(input);
+    return calls.length === 1 ? 'reconciled' : 'already_reconciled';
+  } } as unknown as NonNullable<typeof globalThis.__clawtask_adapter>;
+  const body = { dispatchId:'run-1', runId:'run-1', expectedLifecycleRevision:'r-archive', cancelPendingDispatchIds:[] };
+  const retire = (token: string | undefined, operator: string | undefined) => {
+    const req = request('POST',token,body);
+    if (operator) req.headers.set('x-clawtask-approval-token',operator);
+    return retireRoute(req,props());
+  };
+  assert.equal((await retire(undefined,operatorSecret)).status,401);
+  for (const token of ['owner-key','external-key']) assert.equal((await retire(token,operatorSecret)).status,403);
+  assert.equal((await retire('human-key',undefined)).status,403);
+  assert.equal((await retire('human-key','human-key')).status,403);
+  delete process.env.CLAWTASK_APPROVAL_TOKEN;
+  assert.equal((await retire('human-key',operatorSecret)).status,503);
+  process.env.CLAWTASK_APPROVAL_TOKEN = operatorSecret;
+  assert.equal(calls.length,0);
+  assert.equal((await (await retire('human-key',operatorSecret)).json()).data.result,'reconciled');
+  assert.equal((await retire('human-key',undefined)).status,403);
+  assert.equal((await (await retire('human-key',operatorSecret)).json()).data.result,'already_reconciled');
+  assert.deepEqual(calls,[{...body,taskId:'task',actorId:'human'},{...body,taskId:'task',actorId:'human'}]);
 });
 
 const decide = (requestId: string, body: unknown, token: string | null = 'human-key', id = 'TEST-001', approvalToken: string | null = operatorSecret) => {
