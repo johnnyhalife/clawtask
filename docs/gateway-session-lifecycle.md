@@ -159,6 +159,27 @@ The transaction archives the original Clawtask issue without marking it done, re
 
 The implementation assumes one application process, SQLite, and one gateway. Local lifecycle locks do not promise cross-process serialization. Gateway expectedSessionId protects mutation identity, not end-to-end exactly-once execution.
 
+### Retire a detached dispatch without retrying it
+
+Use this when an exhausted owner must be abandoned, not resumed: the original task is already Todo and unassigned, and there is no reliable final run receipt. Record the exact task ID, saved dispatch ID and run ID, the matching original Gateway session ID and revision, and every never-submitted follow-up dispatch to cancel. Take a consistent SQLite backup. Review the pending follow-ups first; this procedure preserves the comments but stops their submission. Do not mark the task done.
+
+With separate operator authorization, manually archive the **exact original Gateway session** using its expected session ID and lifecycle revision, as in the handoff procedure above. Verify the archive receipt and read back its **new** revision. Ensure no other operator or automation can modify this session during the recovery window; the app cannot serialize SQLite with external Gateway writes. Keep the session archived; do not restore it manually. Merely stopping or observing an idle session is insufficient. The ClawTask endpoint does not archive or stop anything by itself.
+
+An operator tool can call `POST /api/v1/tasks/:id/retire-dispatch` with the **human** bearer and the [independent operator secret](../DEPLOY.md#enabling-checkpoint-decisions) in `X-ClawTask-Approval-Token`. The UI bearer alone, agent/external keys, or missing server-side configuration cannot authorize retirement or replay. The JSON shape is:
+
+    {
+      "dispatchId": "saved-dispatch-id",
+      "runId": "saved-run-id",
+      "expectedLifecycleRevision": "revision-after-manual-archive",
+      "cancelPendingDispatchIds": ["exact-never-submitted-follow-up-dispatch-id"]
+    }
+
+Send an empty list only when there are no pending follow-ups; at most 100 distinct IDs are accepted. Only the audited OpenClaw **2026.12.5** archive fence and exact saved, manually archived, explicitly idle session at the specified revision are accepted. Another owner, changed task/session/connection, active work, or a changed pending set yields a refusal without releasing ownership.
+
+A successful transaction preserves the task as Todo and unassigned, leaves any older outcome-required history intact, records dispatch_retired with the operator and archive evidence, and marks only the exhausted dispatch operator_retired_without_retry and the selected unsent follow-ups operator_cancelled_by_retirement. None of those results represent successful work. New agent assignment to the retired task is prohibited: use a separate task for new work. Only an exact replay by the same operator returns already_reconciled, without waking the queue a second time.
+
+Read back `dispatch_retired` in `GET /api/v1/tasks/:id/activity` and verify that the next queued task receives its own run ID. If the request is unconfirmed, observe first rather than retrying blindly. A different old run or missing archive evidence is not a reason to edit SQLite or reset observation counters.
+
 ## Transport
 
 A persistent connection owns one reconnect timer. Error plus close does not schedule two retries. Disconnect removes the connection owner before closing the socket. Socket and handshake callbacks are generation guarded. Gateway URL replacement iterates a snapshot of agent IDs; deleting and reinserting into a live Map iterator otherwise repeats indefinitely. These fixes are independent of the September 10 blocked-task loop.

@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { v4 as uuidv4 } from 'uuid';
-import { admitAssignment, Dispatch, RETIRED_FOR_SUCCESSOR } from './run-store';
+import { admitAssignment, Dispatch, RETIRED_FOR_SUCCESSOR, RETIRED_WITHOUT_RETRY } from './run-store';
 import { validateTaskRuntime, type TaskRuntime } from './task-runtime';
 import type { CreationHandoff } from './runtime-control';
 import { sessionHasActiveRun } from './session-activity';
@@ -26,6 +26,10 @@ export interface DispatchRecoveryInput {
   dispatchId: string;
   actorId: string;
   evidence: { runId: string; endedAt: string; event: string };
+}
+export interface DispatchRetirementInput {
+  taskId: string; actorId: string; dispatchId: string; runId: string;
+  expectedLifecycleRevision: string; cancelPendingDispatchIds: string[];
 }
 export interface ApprovalRecoveryInput {
   taskId: string;
@@ -296,6 +300,76 @@ export class RunControl {
         conn.currentTaskId=null;conn.currentRunId=null;
       }
       this.log(retiredCode,row);
+      return 'reconciled';
+    });
+  }
+
+  /** Retire an exhausted detached task only after the original Gateway session is manually fenced. */
+  async retireDispatch(findConnection: ConnectionLookup, input: DispatchRetirementInput) {
+    const {taskId,actorId,dispatchId,runId,expectedLifecycleRevision,cancelPendingDispatchIds} = input;
+    const exactSet = (ids: string[]) => ids.length===cancelPendingDispatchIds.length &&
+      new Set(cancelPendingDispatchIds).size===ids.length && ids.every(id=>cancelPendingDispatchIds.includes(id));
+    return this.serialized(taskId,async()=>{
+      const inspect = () => this.recoveryRow(taskId,dispatchId,runId);
+      const row = inspect();
+      if (!row) return 'conflict';
+      if (row.state==='completed' && row.errorCode===RETIRED_WITHOUT_RETRY) {
+        const audit = this.recoveryAudit(taskId,actorId,dispatchId,'dispatch_retired');
+        return audit?.runId===runId && audit.agentId===row.agentId && audit.lifecycleRevision===expectedLifecycleRevision &&
+          Array.isArray(audit.cancelPendingDispatchIds) && exactSet(audit.cancelPendingDispatchIds) ? 'already_reconciled' : 'conflict';
+      }
+      const candidates = (candidate: RecoveryRow | undefined) => {
+        if (!candidate || candidate.state!=='recovery' || candidate.errorCode!=='recovery_required' || candidate.attempts<6 ||
+            candidate.agentId!==row.agentId || candidate.sessionKey!==row.sessionKey || this.owner(row.agentId)?.id!==dispatchId ||
+            !this.db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='todo' AND assigneeId IS NULL AND assigneeType IS NULL").get(taskId)) return;
+        const entries = this.db.prepare("SELECT d.*, c.authorType, c.type AS commentType, c.taskId AS commentTaskId FROM task_dispatches d " +
+          "LEFT JOIN comments c ON c.id=d.commentId WHERE d.taskId=? AND d.id<>? AND d.state NOT IN ('completed','outcome_required') ORDER BY d.seq")
+          .all(taskId,dispatchId) as Array<RecoveryRow & {authorType: string; commentType: string; commentTaskId: string}>;
+        if (entries.some(d=>d.state!=='pending' || d.runId!==null || d.attempts!==0 || d.agentId!==row.agentId ||
+            d.sessionKey!==row.sessionKey || d.seq<=row.seq || d.authorType!=='human' || d.commentType!=='message' || d.commentTaskId!==taskId)) return;
+        return exactSet(entries.map(d=>d.id)) ? entries : undefined;
+      };
+      if (!candidates(row)) return 'conflict';
+      const conn = findConnection(row.agentId);
+      if (!conn || !this.available(conn)) return 'agent_unavailable';
+      if (!this.matchingMemory(conn,taskId,runId)) return 'conflict';
+      const generation = conn.generation;
+      const stored = this.session(taskId);
+      const matchesBinding = (binding: any) => binding?.sessionId && binding.sessionId===stored?.sessionId &&
+        binding.sessionKey===row.sessionKey && binding.agentId===row.agentId && binding.creationPending===0;
+      if (!matchesBinding(stored) || conn.gatewayVersion!==ARCHIVE_FENCE_GATEWAY) return 'session_unverified';
+      let archivedAt: number;
+      try {
+        const {session} = await this.request(conn,'sessions.describe',{key:row.sessionKey},10000);
+        if (session?.key!==row.sessionKey || session.sessionId!==stored.sessionId || session.archived!==true ||
+            session.archiveReason!=='manual' || !explicitlyIdle(session) || !timestamp(session.archivedAt) ||
+            !(session.archivedAt>=Date.parse(row.createdAt) && session.archivedAt<=Date.now()) ||
+            !expectedLifecycleRevision.trim() || session.lifecycleRevision!==expectedLifecycleRevision) return 'session_unverified';
+        archivedAt = session.archivedAt;
+      } catch { return 'session_unverified'; }
+
+      const committed = this.db.transaction(()=>{
+        const pending = candidates(inspect());
+        if (!pending || !matchesBinding(this.session(taskId)) || !this.matchingMemory(conn,taskId,runId) || !this.available(conn) ||
+            findConnection(row.agentId)!==conn || conn.generation!==generation || conn.gatewayVersion!==ARCHIVE_FENCE_GATEWAY) return false;
+        const changed = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode=? WHERE id=? AND runId=? AND state='recovery' AND errorCode='recovery_required'")
+          .run(RETIRED_WITHOUT_RETRY,dispatchId,runId).changes;
+        if (changed!==1) return false;
+        const cancel = this.db.prepare("UPDATE task_dispatches SET state='completed',errorCode='operator_cancelled_by_retirement' WHERE id=? AND state='pending' AND runId IS NULL");
+        for (const item of pending) {
+          if (cancel.run(item.id).changes!==1) throw new Error('retirement_pending_conflict');
+        }
+        this.db.prepare('UPDATE task_sessions SET cleanupPending=0 WHERE taskId=?').run(taskId);
+        this.db.prepare("INSERT INTO activity(id,taskId,actorId,actorType,verb,humanRequested,meta) VALUES(?,?,?,'human','dispatch_retired',1,?)")
+          .run(uuidv4(),taskId,actorId,JSON.stringify({dispatchId,runId,agentId:row.agentId,sessionId:stored.sessionId,
+            archivedAt,lifecycleRevision:expectedLifecycleRevision,gatewayVersion:ARCHIVE_FENCE_GATEWAY,cancelPendingDispatchIds:pending.map(d=>d.id)}));
+        return true;
+      }).immediate();
+      if (!committed) return 'conflict';
+      if (conn.currentTaskId===taskId && conn.currentRunId===runId) {
+        conn.currentTaskId=null;conn.currentRunId=null;
+      }
+      this.log(RETIRED_WITHOUT_RETRY,row);
       return 'reconciled';
     });
   }
