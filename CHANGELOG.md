@@ -50,6 +50,7 @@ All notable changes to this project are documented in this file.
 - Agent comments now use the authenticated API only. Gateway stream events no longer create or append task comments. Browser updates still use SSE.
 
 ### Tests
+- Added a scripted Gateway regression showing that a terminal reply lost across restart leaves the original owner, run ID, approval decision, and queued work intact, with no new submission or fabricated run-end observation. This does not establish durable receipt retrieval on a real Gateway.
 - Added exact .5/.8 version/method/build boundaries, signed synthetic .8 Default/override single-submission cases and durable revisionless legacy holds. Source audit and owner-controlled rollout are documented in docs/runtime-gateway-rollout.md; these are not live-provider acceptance.
 - Moved navigation defaults into the supported tests directory and added behavioral navigation, pagination, deletion, keyboard and route-reset regressions. Local isolated-HOME suite: 124 tests passed. See docs/issue-navigation.md for limits.
 - Added 29 isolated assignment/API regressions. Reproduced the blocked → human comment → todo → reassignment failure on both assignment routes before the fix; all 75 tests now pass. See docs/blocked-reassignment-evidence.md for local gates and limits.
